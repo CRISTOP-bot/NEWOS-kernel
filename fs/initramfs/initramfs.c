@@ -83,6 +83,7 @@ DECL_BIN(mksh)
 DECL_BIN(sed)
 DECL_BIN(lz4)
 DECL_BIN(mawk)
+DECL_BIN(zstd)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -172,6 +173,7 @@ static const struct {
     BIN(sed)
     BIN(lz4)
     BIN(mawk)
+    BIN(zstd)
     BIN(voxel)
 };
 
