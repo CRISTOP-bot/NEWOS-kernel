@@ -86,20 +86,10 @@ DECL_BIN(sed)
  * source by scripts/build-voxel.sh. */
 DECL_BIN(voxel)
 
-/* Host-built GNU tools, packed by scripts/pack-gnu.sh into one `.new`
- * archive and staged at /tmp for the shell's startup install. */
-extern const u8 _binary_gnu_coreutils_new_start[];
-extern const u8 _binary_gnu_coreutils_new_end[];
-
 /* NEWOS C SDK (headers + libc.a + crt0.o) for the on-board tcc; staged at
  * /tmp and installed with `newpkg install /tmp/newos-sdk.new`. */
 extern const u8 _binary_newos_sdk_new_start[];
 extern const u8 _binary_newos_sdk_new_end[];
-
-/* Sample `.new` package embedded by the build (tools/newpkg): staged as
- * `sample.new` -> _binary_sample_new_{start,end}. */
-extern const u8 _binary_sample_new_start[];
-extern const u8 _binary_sample_new_end[];
 
 /* Demo Z-code story for /bin/frotz: tools/frotz/tests/mini.z3 ->
  * _binary_mini_z3_{start,end}, installed at /usr/share/zcode/mini.z3. */
@@ -602,21 +592,14 @@ void initramfs_init(void)
     }
 
     /* `.new` archives staged for live exercises:
-     *   newpkg verify /tmp/hello-new-1.0.0-x86_64.new
-     *   newpkg install /tmp/hello-new-1.0.0-x86_64.new
-     *   newpkg install /tmp/gnu-coreutils.new
      *   newpkg install /tmp/newos-sdk.new   (C SDK for /bin/tcc)
-     * The first is built deterministically by tools/newpkg/newpkg-build.py,
-     * the second by scripts/pack-gnu.sh (`make gnu && make gnu-pkg`), the
-     * third by scripts/pack-sdk.sh from the generated sysroot. */
+     * Built by scripts/pack-sdk.sh from the generated sysroot. */
     {
         struct {
             const char *path;
             const u8 *start;
             const u8 *end;
         } pkgs[] = {
-            { "/tmp/hello-new-1.0.0-x86_64.new",
-              _binary_sample_new_start, _binary_sample_new_end },
             { "/tmp/newos-sdk.new",
               _binary_newos_sdk_new_start,
               _binary_newos_sdk_new_end },
