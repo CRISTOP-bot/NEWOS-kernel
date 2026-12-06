@@ -63,15 +63,18 @@ DECL_BIN(newinstall)
 DECL_BIN(sysrestore)
 DECL_BIN(quake2)
 
-/* Host-built static Linux/musl programs from the vendored ports. Both run
- * through the Linux-compatible SYSCALL entry (see ports/tcc and ports/nano). */
+/* Host-built static Linux/musl programs from the vendored ports. They run
+ * through the Linux-compatible SYSCALL entry (see ports/tcc, ports/nano,
+ * ports/fastfetch, ports/git). */
 DECL_BIN(nano)
 DECL_BIN(tcc)
 DECL_BIN(fastfetch)
+DECL_BIN(git)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
 DECL_BIN(voxel)
+DECL_BIN(glibchello)
 
 /* Host-built GNU tools, packed by scripts/pack-gnu.sh into one `.new`
  * archive and staged at /tmp for the shell's startup install. */
@@ -153,7 +156,9 @@ static const struct {
     BIN(nano)
     BIN(tcc)
     BIN(fastfetch)
+    BIN(git)
     BIN(voxel)
+    BIN(glibchello)
 };
 
 /* /sbin: the system administration tools, where upstream OpenRC lives. The
