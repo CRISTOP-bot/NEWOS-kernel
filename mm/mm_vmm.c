@@ -222,8 +222,9 @@ int vmm_page_lookup(struct vmm_address_space *as, uintptr_t virt,
     return 1;
 }
 
-int vmm_validate_user_range(struct vmm_address_space *as,
-                            uintptr_t start, size_t len)
+static int vmm_validate_user_range_common(struct vmm_address_space *as,
+                                           uintptr_t start, size_t len,
+                                           int need_write)
 {
     if (!as)
         return -1;
@@ -244,6 +245,20 @@ int vmm_validate_user_range(struct vmm_address_space *as,
             return -1;
         if (!(flags & VMM_PRESENT) || !(flags & VMM_USER))
             return -1;
+        if (need_write && !(flags & VMM_WRITE))
+            return -1;
     }
     return 0;
+}
+
+int vmm_validate_user_range(struct vmm_address_space *as,
+                            uintptr_t start, size_t len)
+{
+    return vmm_validate_user_range_common(as, start, len, 0);
+}
+
+int vmm_validate_user_range_write(struct vmm_address_space *as,
+                                  uintptr_t start, size_t len)
+{
+    return vmm_validate_user_range_common(as, start, len, 1);
 }

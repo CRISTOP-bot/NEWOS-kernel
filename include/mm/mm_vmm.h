@@ -60,6 +60,8 @@ int vmm_page_lookup(struct vmm_address_space *as, uintptr_t virt,
  * inside the user region of `as`. Returns 0 when valid. */
 int vmm_validate_user_range(struct vmm_address_space *as,
                             uintptr_t start, size_t len);
+int vmm_validate_user_range_write(struct vmm_address_space *as,
+                                  uintptr_t start, size_t len);
 
 /* Activate an address space (load CR3) and query the active one. */
 int vmm_switch_to(struct vmm_address_space *as);

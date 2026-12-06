@@ -451,7 +451,7 @@ static long posix_munmap(struct x64_iframe *f, struct process *p)
     uintptr_t va = (uintptr_t)f->rdi;
     size_t len = (size_t)f->rsi;
 
-    if (!p)
+    if (!p || !p->space)
         return SYSCALL_RET_ERROR;
     if ((va & (PAGE_SIZE - 1)) || len == 0 ||
         len > (size_t)(~(uintptr_t)0) - (PAGE_SIZE - 1))
@@ -459,10 +459,15 @@ static long posix_munmap(struct x64_iframe *f, struct process *p)
     len = ALIGN_UP(len, PAGE_SIZE);
     if (va + len < va)
         return SYSCALL_RET_ERROR;
+    if (va < p->space->user_base || va + len > p->space->user_end)
+        return SYSCALL_RET_ERROR;
     for (uintptr_t a = va; a < va + len; a += PAGE_SIZE) {
         uintptr_t phys;
-        if (!vmm_page_lookup(p->space, a, &phys, NULL))
+        u32 flags = 0;
+        if (!vmm_page_lookup(p->space, a, &phys, &flags))
             continue;
+        if (!(flags & VMM_USER))
+            return SYSCALL_RET_ERROR;
         vmm_unmap_pages(p->space, a, 1);
         pmm_frame_free(phys >> PAGE_SHIFT);
     }
@@ -475,7 +480,7 @@ static long posix_mprotect(struct x64_iframe *f, struct process *p)
     size_t len = (size_t)f->rsi;
     u64 prot = f->rdx;
 
-    if (!p)
+    if (!p || !p->space)
         return SYSCALL_RET_ERROR;
     if ((va & (PAGE_SIZE - 1)) || len == 0 ||
         len > (size_t)(~(uintptr_t)0) - (PAGE_SIZE - 1))
@@ -483,10 +488,15 @@ static long posix_mprotect(struct x64_iframe *f, struct process *p)
     len = ALIGN_UP(len, PAGE_SIZE);
     if (va + len < va)
         return SYSCALL_RET_ERROR;
+    if (va < p->space->user_base || va + len > p->space->user_end)
+        return SYSCALL_RET_ERROR;
     u32 vf = posix_prot_flags(prot);
     for (uintptr_t a = va; a < va + len; a += PAGE_SIZE) {
         uintptr_t phys;
-        if (!vmm_page_lookup(p->space, a, &phys, NULL))
+        u32 old = 0;
+        if (!vmm_page_lookup(p->space, a, &phys, &old))
+            return SYSCALL_RET_ERROR;
+        if (!(old & VMM_USER))
             return SYSCALL_RET_ERROR;
         vmm_unmap_pages(p->space, a, 1);
         if (vmm_map_pages(p->space, a, phys, 1, vf) != 0)

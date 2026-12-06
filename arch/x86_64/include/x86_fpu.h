@@ -54,6 +54,7 @@
 #define X64_CR0_MP              (1ull << 1)
 #define X64_CR0_EM              (1ull << 2)
 #define X64_CR0_TS              (1ull << 3)
+#define X64_CR0_WP              (1ull << 16)
 
 /* CR4 bit 9 is OSFXSR (permits FXSAVE/FXRSTOR and SSE), bit 10 is
  * OSMMX/OSXMMEXCPT (unmasked SSE exceptions). Bit 14 is SMXE: writing it

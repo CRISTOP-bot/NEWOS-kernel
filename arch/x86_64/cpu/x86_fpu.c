@@ -31,9 +31,10 @@ void x64_fpu_enable(void)
 
     /* TS clear means the state is always accessible: no #NM trap and no
      * lazy-save protocol to implement. MP only gates instructions while TS
-     * is set, but every x86-64 part is brought up with MP set. */
+     * is set, but every x86-64 part is brought up with MP set. WP prevents
+     * ring 0 from silently writing read-only mappings (usercopy/RO pages). */
     u64 cr0 = read_cr0();
-    write_cr0((cr0 & ~(X64_CR0_TS | X64_CR0_EM)) | X64_CR0_MP);
+    write_cr0((cr0 & ~(X64_CR0_TS | X64_CR0_EM)) | X64_CR0_MP | X64_CR0_WP);
 
     /* CR4 writes are silently filtered by the CPU, so read the bits back:
      * the interrupt epilogue runs FXSAVE unconditionally once a handoff is
