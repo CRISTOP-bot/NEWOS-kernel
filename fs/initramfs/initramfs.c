@@ -70,6 +70,12 @@ DECL_BIN(nano)
 DECL_BIN(tcc)
 DECL_BIN(fastfetch)
 DECL_BIN(git)
+DECL_BIN(lua)
+DECL_BIN(sqlite3)
+DECL_BIN(qjs)
+DECL_BIN(dos2unix)
+DECL_BIN(nyancat)
+DECL_BIN(nasm)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -156,6 +162,12 @@ static const struct {
     BIN(tcc)
     BIN(fastfetch)
     BIN(git)
+    BIN(lua)
+    BIN(sqlite3)
+    BIN(qjs)
+    BIN(dos2unix)
+    BIN(nyancat)
+    BIN(nasm)
     BIN(voxel)
 };
 
