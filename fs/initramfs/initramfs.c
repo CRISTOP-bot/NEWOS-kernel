@@ -80,6 +80,7 @@ DECL_BIN(figlet)
 DECL_BIN(patch)
 DECL_BIN(bzip2)
 DECL_BIN(mksh)
+DECL_BIN(sed)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -176,6 +177,7 @@ static const struct {
     BIN(patch)
     BIN(bzip2)
     BIN(mksh)
+    BIN(sed)
     BIN(voxel)
 };
 
@@ -370,9 +372,13 @@ void initramfs_init(void)
         "NAME=\"NEWOS\"\n"
         "PRETTY_NAME=\"NEWOS " NEWOS_VERSION "\"\n"
         "ID=newos\n"
+        "ID_LIKE=independent\n"
         "VERSION_ID=\"" NEWOS_VERSION_ID "\"\n"
         "VERSION_CODENAME=\"gui\"\n"
-        "HOME_URL=\"https://github.com/CRISTOP-bot/NEWOS\"\n";
+        "LOGO=newos\n"
+        "ANSI_COLOR=\"1;34\"\n"
+        "HOME_URL=\"https://github.com/CRISTOP-bot/NEWOS\"\n"
+        "BUG_REPORT_URL=\"https://github.com/CRISTOP-bot/NEWOS/issues\"\n";
     static const char distro_readme[] =
         "NEWOS\n"
         "=====\n"
