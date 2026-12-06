@@ -16,7 +16,7 @@
  * data blobs are copied into tmpfs (kmalloc) at boot, so the arena must
  * hold the full initramfs payload (ports + quake2 pak + doom wad +
  * gnu-coreutils.new + SDK) plus runtime allocations and ELF load buffers. */
-#define KHEAP_ARENA_SIZE (128u * 1024u * 1024u)   /* 128 MiB: initramfs copies + runtime */
+#define KHEAP_ARENA_SIZE (80u * 1024u * 1024u)   /* 80 MiB: initramfs copies + runtime */
 
 static u8 kheap_arena[KHEAP_ARENA_SIZE] __attribute__((aligned(4096)));
 
