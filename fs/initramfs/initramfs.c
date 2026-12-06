@@ -76,6 +76,8 @@ DECL_BIN(qjs)
 DECL_BIN(dos2unix)
 DECL_BIN(nyancat)
 DECL_BIN(nasm)
+DECL_BIN(figlet)
+DECL_BIN(patch)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -168,6 +170,8 @@ static const struct {
     BIN(dos2unix)
     BIN(nyancat)
     BIN(nasm)
+    BIN(figlet)
+    BIN(patch)
     BIN(voxel)
 };
 
