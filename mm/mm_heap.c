@@ -12,12 +12,11 @@
  * the heap is available before PMM paging is fully wired; a later phase
  * grows it from PMM frames directly. */
 
-/* Sized for package extraction: a `.new` archive of static musl binaries
- * lands in tmpfs through kmalloc, and a full GNU coreutils set is ~10 MiB
- * before the package itself is counted.  The complete BusyBox binary adds
- * another ~1.1 MiB, and initramfs duplicates the GNU payload while newpkg
- * extracts it, so the previous 32 MiB arena ran out during boot. */
-#define KHEAP_ARENA_SIZE (64u * 1024u * 1024u)   /* 64 MiB: 18 MiB Quake PAK + blobs */
+/* Sized for package extraction and the embedded initramfs: binaries and
+ * data blobs are copied into tmpfs (kmalloc) at boot, so the arena must
+ * hold the full initramfs payload (ports + quake2 pak + doom wad +
+ * gnu-coreutils.new + SDK) plus runtime allocations and ELF load buffers. */
+#define KHEAP_ARENA_SIZE (128u * 1024u * 1024u)   /* 128 MiB: initramfs copies + runtime */
 
 static u8 kheap_arena[KHEAP_ARENA_SIZE] __attribute__((aligned(4096)));
 
