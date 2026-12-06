@@ -81,6 +81,7 @@ DECL_BIN(patch)
 DECL_BIN(bzip2)
 DECL_BIN(mksh)
 DECL_BIN(sed)
+DECL_BIN(lz4)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -168,6 +169,7 @@ static const struct {
     BIN(bzip2)
     BIN(mksh)
     BIN(sed)
+    BIN(lz4)
     BIN(voxel)
 };
 
