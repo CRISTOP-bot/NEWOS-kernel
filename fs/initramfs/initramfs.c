@@ -43,6 +43,7 @@ extern const u8 _binary_wallpaper_bmp_end[];
 
 DECL_BIN(touch)
 DECL_BIN(rm)
+DECL_BIN(cp)
 DECL_BIN(img)
 DECL_BIN(vid)
 DECL_BIN(newpkg)
@@ -143,6 +144,7 @@ static const struct {
 #define BIN(n) { #n, _binary_##n##_elf_start, _binary_##n##_elf_end },
     BIN(touch)
     BIN(rm)
+    BIN(cp)
     BIN(img)
     BIN(vid)
     BIN(newpkg)
