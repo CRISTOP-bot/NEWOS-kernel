@@ -88,6 +88,7 @@ DECL_BIN(xz)
 DECL_BIN(gzip)
 DECL_BIN(less)
 DECL_BIN(bc)
+DECL_BIN(diff)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -182,6 +183,7 @@ static const struct {
     BIN(gzip)
     BIN(less)
     BIN(bc)
+    BIN(diff)
     BIN(voxel)
 };
 
