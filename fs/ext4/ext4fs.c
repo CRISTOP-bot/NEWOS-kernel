@@ -28,15 +28,23 @@ struct ext4_fs *ext4_mount(void *private, int (*read_block)(void *, u64, u8 *), 
     }
 
     fs->sb = sb;
-    fs->block_size = 1024 << sb->s_log_block_size;
+    fs->block_size = 1024u << sb->s_log_block_size;
     fs->blocks_per_group = sb->s_blocks_per_group;
     fs->inodes_per_group = sb->s_inodes_per_group;
     fs->total_blocks = sb->s_blocks_count_lo;
     fs->total_inodes = sb->s_inodes_count;
     fs->first_data_block = sb->s_first_data_block;
+    if (fs->block_size < 1024 || fs->block_size > 65536 ||
+        (fs->block_size & (fs->block_size - 1)) != 0 ||
+        fs->blocks_per_group == 0 || fs->inodes_per_group == 0 ||
+        fs->sb->s_inode_size < sizeof(struct ext4_inode) ||
+        fs->sb->s_inode_size > fs->block_size) {
+        kfree(sb_buf);
+        kfree(fs);
+        return NULL;
+    }
     fs->group_count = (fs->total_blocks + fs->blocks_per_group - 1) / fs->blocks_per_group;
-
-    kfree(sb_buf);
+    /* sb_buf is owned by fs->sb from here on. */
 
     u64 gd_size = fs->group_count * EXT4_DESC_SIZE;
     fs->gd = (struct ext4_group_desc *)kmalloc(gd_size);
@@ -65,14 +73,19 @@ void ext4_unmount(struct ext4_fs *fs) {
 }
 
 int ext4_read_inode(struct ext4_fs *fs, u32 ino, struct ext4_inode_info *info) {
-    if (!fs || !info || ino < 1 || ino > fs->total_inodes) return -1;
+    if (!fs || !info || !fs->sb || !fs->gd || ino < 1 || ino > fs->total_inodes) return -1;
+    if (fs->block_size == 0 || fs->inodes_per_group == 0 || fs->sb->s_inode_size == 0)
+        return -1;
     memset(info, 0, sizeof(struct ext4_inode_info));
     info->inode_num = ino;
 
     u32 group = (ino - 1) / fs->inodes_per_group;
+    if (group >= fs->group_count) return -1;
     u32 idx = (ino - 1) % fs->inodes_per_group;
-    u64 block = fs->gd[group].bg_inode_table_lo * (fs->block_size / 512) + (idx * fs->sb->s_inode_size) / 512;
-    u64 offset = (idx * fs->sb->s_inode_size) % fs->block_size;
+    u64 inode_off = (u64)idx * fs->sb->s_inode_size;
+    u64 block = (u64)fs->gd[group].bg_inode_table_lo * (fs->block_size / 512) + inode_off / 512;
+    u64 offset = inode_off % fs->block_size;
+    if (offset + sizeof(struct ext4_inode) > fs->block_size) return -1;
 
     u8 *buf = (u8 *)kmalloc(fs->block_size);
     if (!buf) return -1;
@@ -147,15 +160,21 @@ struct ext4_inode_info *ext4_lookup(struct ext4_fs *fs, u32 parent_ino, const ch
     struct ext4_dir_entry *de = (struct ext4_dir_entry *)dir_buf;
     struct ext4_inode_info *result = NULL;
     u32 offset = 0;
+    size_t name_len = strlen(name);
 
     while (offset < fs->block_size) {
-        if (de->inode == 0 || de->rec_len == 0) break;
-        if (de->name_len == strlen(name) && memcmp(de->name, name, de->name_len) == 0) {
+        u32 rec_len = de->rec_len;
+        if (rec_len < 8 || rec_len > fs->block_size - offset || (rec_len & 3) != 0)
+            break;
+        if (de->name_len > rec_len - 8)
+            break;
+        if (de->inode != 0 && de->name_len == name_len &&
+            memcmp(de->name, name, name_len) == 0) {
             result = ext4_iget(fs, de->inode);
             break;
         }
-        offset += de->rec_len;
-        de = (struct ext4_dir_entry *)((u8 *)de + de->rec_len);
+        offset += rec_len;
+        de = (struct ext4_dir_entry *)((u8 *)de + rec_len);
     }
 
     kfree(dir_buf);

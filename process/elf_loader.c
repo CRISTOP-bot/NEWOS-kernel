@@ -59,9 +59,15 @@ int elf_validate(struct elf_image *img)
     }
     if (eh->e_phentsize != sizeof(struct elf64_phdr) || eh->e_phnum == 0)
         return -1;
-    if (eh->e_phoff == 0 || eh->e_phoff + (u64)eh->e_phnum * eh->e_phentsize >
-        img->size)
+    if (eh->e_phoff == 0 || eh->e_phoff > img->size)
         return -1;
+    {
+        u64 phdr_bytes = (u64)eh->e_phnum * (u64)eh->e_phentsize;
+        if (phdr_bytes / eh->e_phentsize != eh->e_phnum)
+            return -1;
+        if (phdr_bytes > img->size - eh->e_phoff)
+            return -1;
+    }
 
     /* Program-header audit before anything is mapped: PT_INTERP means the
      * image wants a dynamic loader NEWOS does not have (hard reject, we

@@ -31,6 +31,7 @@ section .text
 ; ---------------------------------------------------------------------------
 [GLOBAL syscall_entry]
 syscall_entry:
+    cld                           ; DF must not leak from user into kernel
     mov   [rel g_syscall_user_rsp], rsp
     mov   rsp, [rel g_syscall_kernel_rsp]
     push  qword 0x23              ; user SS
@@ -59,6 +60,7 @@ syscall_entry:
     push r14
     push r15
 
+    cld                        ; clear DF (user DF must not leak into kernel)
     mov rbp, rsp               ; save frame base (callee-saved)
     mov rdi, rsp               ; arg0: pointer to iframe
     call isr_handler

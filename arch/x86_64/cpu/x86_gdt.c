@@ -44,8 +44,8 @@ struct tss {
     u64 reserved1;
     u64 ist[7];
     u64 reserved2;
-    u32 reserved3;
-    u32 iopb;
+    u16 reserved3;
+    u16 iopb; /* I/O map base; set >= sizeof(tss) to disable the I/O bitmap */
 } __attribute__((packed));
 
 /* GDT storage as bytes: 7 descriptors, the last (TSS) spans two slots. */
@@ -73,6 +73,9 @@ static void tss_setup(struct tss *t, struct gdt_entry_tss *desc)
 {
     u64 base = (u64)(uintptr_t)t;
     u32 limit = sizeof(struct tss) - 1;
+
+    /* Disable the I/O permission bitmap: IOMB >= limit means no bitmap. */
+    t->iopb = (u16)sizeof(struct tss);
 
     desc->limit_low   = (u16)(limit & 0xFFFF);
     desc->base_low0   = (u8)base;

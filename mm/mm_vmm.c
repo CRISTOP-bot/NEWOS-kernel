@@ -140,8 +140,12 @@ int vmm_unmap_pages(struct vmm_address_space *as, uintptr_t virt, u64 count)
 
     for (u64 i = 0; i < count; i++) {
         uintptr_t va = virt + i * PAGE_SIZE;
+        if (i > 0 && va < virt)
+            return -1;
 
         u16 idx1 = x64_pml4_index(va);
+        if (idx1 >= 256)
+            return -1;
         u64 *pml4 = x64_table_at(as->cr3);
         if (!(pml4[idx1] & X64_PAGE_PRESENT))
             continue;
@@ -188,11 +192,8 @@ int vmm_page_lookup(struct vmm_address_space *as, uintptr_t virt,
         if (phys_out)
             *phys_out = (pdpt[idx2] & X64_PAGE_BITS) +
                         (virt & ((1ull << X64_PDPT_SHIFT) - 1));
-        if (flags_out) {
-            *flags_out = VMM_PRESENT | VMM_WRITE;
-            if (pdpt[idx2] & X64_PAGE_USER)
-                *flags_out |= VMM_USER;
-        }
+        if (flags_out)
+            *flags_out = x64_pte_to_flags(pdpt[idx2] & ~X64_PAGE_HUGE);
         return 1;
     }
 

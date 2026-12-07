@@ -39,14 +39,15 @@ void x64_paging_init(void)
 
     /* SYSCALL entry: kernel CS/SS in STAR[47:32], SYSRET selects in
      * STAR[63:48] (the return path uses IRETQ, but the field is still
-     * programmed to a valid user selector pair).  FMASK clears IF before
-     * the stub runs; it switches stacks with interrupts already off. */
+     * programmed to a valid user selector pair).  FMASK clears IF/TF/DF
+     * before the stub runs: IF because it switches stacks, DF/TF because
+     * a user-controlled direction/trace flag must not leak into kernel. */
     wrmsr(STAR_MSR, 0, (u32)((0x10u << 16) | 0x08u));
     {
         u64 entry = (u64)(uintptr_t)syscall_entry;
         wrmsr(LSTAR_MSR, (u32)entry, (u32)(entry >> 32));
     }
-    wrmsr(FMASK_MSR, 0x200u, 0);
+    wrmsr(FMASK_MSR, 0x700u, 0); /* IF|TF|DF */
 
     /* The direct physical map (phys_to_virt()) must be live before any C
      * code dereferences a physical address. Verify the trampoline wiring:
