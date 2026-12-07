@@ -91,6 +91,8 @@ DECL_BIN(gzip)
 DECL_BIN(less)
 DECL_BIN(bc)
 DECL_BIN(diff)
+/* Dropbear SSH (MIT, ports/dropbear): static musl ET_EXEC multi-call binary. */
+DECL_BIN(dropbear)
 
 /* VOXEL classic desktop (MIT, ports/voxel): NEWOS-native ELF built from
  * source by scripts/build-voxel.sh. */
@@ -188,6 +190,10 @@ static const struct {
     BIN(less)
     BIN(bc)
     BIN(diff)
+    { "dbclient", _binary_dropbear_elf_start, _binary_dropbear_elf_end },
+    { "ssh", _binary_dropbear_elf_start, _binary_dropbear_elf_end },
+    { "scp", _binary_dropbear_elf_start, _binary_dropbear_elf_end },
+    { "dropbearkey", _binary_dropbear_elf_start, _binary_dropbear_elf_end },
     BIN(voxel)
 };
 
