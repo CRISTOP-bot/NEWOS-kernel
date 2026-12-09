@@ -12,6 +12,7 @@
 #include <mm/mm_vmm.h>
 #include <mm/mm_heap.h>
 #include <fs/vfs.h>
+#include <process/proc_signal.h>
 
 struct x64_iframe;
 
@@ -50,6 +51,7 @@ struct process {
     int state;
     int exit_code;
     int is_init;        /* the boot-launched process (kernel boots into it) */
+    struct k_signal_state sig;
 };
 
 /* Load an ELF64 file from the VFS into a new process. Returns NULL on any

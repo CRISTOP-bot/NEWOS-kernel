@@ -14,6 +14,7 @@
 #include <core/core_panic.h>
 #include <process/proc_process.h>
 #include <process/sched.h>
+#include <process/proc_signal.h>
 #include <syscall/syscall.h>
 #include <core/core_types.h>
 #include <iru_string.h>
@@ -145,6 +146,8 @@ void isr_handler(struct x64_iframe *f)
     if (vec == 0x80 && from_user) {
         cpu_sti();
         f->rax = (u64)syscall_dispatch(f);   /* SYS_EXIT never returns */
+        if (g_sched_next_sp == 0)
+            signal_deliver(f);
         return;
     }
 
@@ -155,6 +158,8 @@ void isr_handler(struct x64_iframe *f)
         if (vec == X86_IRQ_BASE + X86_IRQ_PIT)
             sched_on_tick(f);
         x86_irq_dispatch(vec);
+        if (from_user && g_sched_next_sp == 0)
+            signal_deliver(f);
         return;
     }
 

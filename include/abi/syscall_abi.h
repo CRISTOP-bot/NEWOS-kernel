@@ -37,13 +37,16 @@
 #define SYS_BRK      12
 #define SYS_RT_SIGACTION   13
 #define SYS_RT_SIGPROCMASK 14
+#define SYS_RT_SIGRETURN 15
 #define SYS_IOCTL    16
+#define SYS_PREAD64  17
 #define SYS_READV    19
 #define SYS_WRITEV   20
 #define SYS_ACCESS   21
 #define SYS_PIPE     22
 #define SYS_SELECT   23   /* legacy select: rdi=nfds rsi/rx/r10=fd_set */
 #define SYS_SCHED_YIELD 24
+#define SYS_MREMAP   25
 #define SYS_MADVISE  28
 #define SYS_DUP      32
 #define SYS_DUP2     33
@@ -73,6 +76,7 @@
 #define SYS_FCHOWN   93
 #define SYS_UMASK    95
 #define SYS_GETTIMEOFDAY 96
+#define SYS_SYSINFO_LINUX 99
 #define SYS_TIMES    100
 #define SYS_GETUID   102
 #define SYS_GETGID   104
@@ -81,13 +85,27 @@
 #define SYS_GETPPID  110
 #define SYS_GETPGRP  111
 #define SYS_SETSID   112
+#define SYS_RT_SIGPENDING 127
+#define SYS_RT_SIGTIMEDWAIT 128
+#define SYS_RT_SIGSUSPEND 130
 #define SYS_SIGALTSTACK 131
+#define SYS_SCHED_GETPARAM 143
+#define SYS_SCHED_SETSCHEDULER 144
+#define SYS_SCHED_GETSCHEDULER 145
+#define SYS_SCHED_GET_PRIORITY_MAX 146
+#define SYS_SCHED_GET_PRIORITY_MIN 147
+#define SYS_PRCTL 157
 #define SYS_ARCH_PRCTL 158
+#define SYS_GETTID 186
+#define SYS_FUTEX 202
 #define SYS_GETDENTS64 217
 #define SYS_SET_TID_ADDRESS 218
 #define SYS_CLOCK_GETTIME 228
 #define SYS_EXIT_GROUP 231
+#define SYS_TGKILL 234
+#define SYS_OPENAT 257
 #define SYS_NEWFSTATAT 262
+#define SYS_READLINKAT 267
 #define SYS_PSELECT6 270
 #define SYS_GETRANDOM 318
 
@@ -123,6 +141,24 @@
 #define SYS_WIFI_STATUS 475  /* rdi=struct nsh_wifi_status * -> 0 */
 #define SYS_WIFI_DISCONNECT 476 /* -> 0 */
 #define SYS_NET_DNS     477  /* rdi=name rsi=ips rdx=max -> count */
+
+/* Linux x86_64 socket syscalls (minimal compat for musl clients). */
+#define SYS_SOCKET      41
+#define SYS_CONNECT     42
+#define SYS_ACCEPT      43
+#define SYS_SENDTO      44
+#define SYS_RECVFROM    45
+#define SYS_SENDMSG     46
+#define SYS_RECVMSG     47
+#define SYS_SHUTDOWN    48
+#define SYS_BIND        49
+#define SYS_LISTEN      50
+#define SYS_GETSOCKNAME 51
+#define SYS_GETPEERNAME 52
+#define SYS_SOCKETPAIR  53
+#define SYS_SETSOCKOPT  54
+#define SYS_GETSOCKOPT  55
+
 
 /* Audio vendor block (478+): userland PCM playback via the HDA driver.
  * FIXED FORMAT for v1: 48000 Hz, stereo, 16-bit signed little-endian. */

@@ -5,6 +5,7 @@
  * Added: 2026-10-17
  */
 #include <syscall/syscall.h>
+#include <process/proc_signal.h>
 #include <process/proc_process.h>
 #include <process/proc_thread.h>
 #include <process/sched.h>
@@ -20,6 +21,12 @@
 #include <core/core_version.h>
 #include <abi/syscall_abi.h>
 #include <net/net_stack.h>
+int net_sock_open(int type, int owner);
+int net_sock_connect(int handle, int owner, u32 ip, u16 port, u32 timeout_ms);
+int net_sock_bind(int handle, int owner, u16 port);
+int net_sock_send(int handle, int owner, const void *buf, u32 len, u32 timeout_ms);
+int net_sock_recv(int handle, int owner, void *buf, u32 len, u32 timeout_ms);
+int net_sock_close(int handle, int owner);
 #include <net/wifi.h>
 #include <drivers/nic.h>
 #include <iru_string.h>
@@ -184,7 +191,19 @@ long syscall_dispatch(struct x64_iframe *f)
         int fd = (int)f->rdi;
         u64 len = f->rdx;
 
-        if (!p || fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
+        if (!p)
+            break;
+        /* Linux-compat socket fds (dbclient/ssh): mapped to net handles. */
+        if (fd >= 100 && fd < 108) {
+            static u8 nbuf[2048];
+            u32 nlen = (u32)len;
+            if (nlen > sizeof(nbuf)) nlen = sizeof(nbuf);
+            if (copy_from_user(nbuf, (const void *)(uintptr_t)f->rsi, nlen) != 0)
+                break;
+            ret = net_sock_send(fd - 100, (int)p->pid, nbuf, nlen, 30000);
+            break;
+        }
+        if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
             break;
 
         /* Bounded static bounce buffer: the whole write payload is copied
@@ -238,6 +257,16 @@ long syscall_dispatch(struct x64_iframe *f)
 
         if (!p || len == 0)
             break;
+        if (fd >= 100 && fd < 108) {
+            static u8 nbuf[2048];
+            u32 nlen = (u32)len;
+            if (nlen > sizeof(nbuf)) nlen = sizeof(nbuf);
+            long n = net_sock_recv(fd - 100, (int)p->pid, nbuf, nlen, 30000);
+            if (n > 0 && copy_to_user((void *)(uintptr_t)f->rsi, nbuf, (size_t)n) != 0)
+                break;
+            ret = n;
+            break;
+        }
         if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
             break;
 
@@ -390,7 +419,13 @@ long syscall_dispatch(struct x64_iframe *f)
 
     case SYS_CLOSE: {
         int fd = (int)f->rdi;
-        if (!p || fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
+        if (!p)
+            break;
+        if (fd >= 100 && fd < 108) {
+            ret = net_sock_close(fd - 100, (int)p->pid);
+            break;
+        }
+        if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
             break;
         if (p->fds[fd].data)
             ipc_pipe_fd_close((struct ipc_pipe_fd *)p->fds[fd].data);
@@ -807,13 +842,9 @@ long syscall_dispatch(struct x64_iframe *f)
         break;
     }
 
-    case SYS_KILL: {
-        if (!p)
-            break;
-        if (proc_kill((pid_t)f->rdi, p) == 0)
-            ret = 0;
+    case SYS_KILL:
+        ret = signal_sys_kill(f, p);
         break;
-    }
 
     case SYS_UNAME: {
         static struct nsh_uname u;
@@ -939,14 +970,17 @@ long syscall_dispatch(struct x64_iframe *f)
         file = p->fds[fd].file;
         if (!file)
             break;
-        if (whence == SEEK_END)
+        if (whence == SEEK_END) {
+            if (!file->inode)
+                break;
             base = (s64)file->inode->size;
-        else if (whence == SEEK_CUR)
+        } else if (whence == SEEK_CUR) {
             base = (s64)file->offset;
-        else if (whence == SEEK_SET)
+        } else if (whence == SEEK_SET) {
             base = 0;
-        else
+        } else {
             break;
+        }
         pos = base + off;
         if (pos < 0)
             break;

@@ -7,6 +7,7 @@
 #include <process/proc_process.h>
 #include <process/proc_thread.h>
 #include <process/proc_elf.h>
+#include <process/proc_signal.h>
 #include <process/sched.h>
 #include <mm/mm_heap.h>
 #include <mm/mm_pmm.h>
@@ -155,16 +156,31 @@ struct process *process_create_args(const char *path, const char *name,
         return NULL;
     }
 
-    size_t cap = 4096, len = 0;
+    /* Allocate the whole file at once: glibc static binaries are several MB
+     * and the doubling kmalloc path fragments/exhausts the early heap. */
+    size_t cap = f->inode ? (size_t)f->inode->size : 0;
+    if (cap == 0)
+        cap = 4096;
     u8 *buf = kmalloc(cap);
     if (!buf) {
         vfs_close(f);
         return NULL;
     }
+    size_t len = 0;
     for (;;) {
+        int n = vfs_read(f, buf + len, cap - len);
+        if (n <= 0)
+            break;
+        len += (size_t)n;
         if (len == cap) {
-            cap *= 2;
-            u8 *nb = kmalloc(cap);
+            /* Probe for EOF before growing: growing a multi-MB buffer just to
+             * discover EOF fragments/exhausts the early heap. */
+            u8 probe;
+            int more = vfs_read(f, &probe, 1);
+            if (more <= 0)
+                break;
+            size_t ncap = cap * 2;
+            u8 *nb = kmalloc(ncap);
             if (!nb) {
                 kfree(buf);
                 vfs_close(f);
@@ -173,11 +189,9 @@ struct process *process_create_args(const char *path, const char *name,
             memcpy(nb, buf, len);
             kfree(buf);
             buf = nb;
+            cap = ncap;
+            buf[len++] = probe;
         }
-        int n = vfs_read(f, buf + len, cap - len);
-        if (n <= 0)
-            break;
-        len += (size_t)n;
     }
     vfs_close(f);
 
@@ -206,6 +220,7 @@ struct process *process_create_args(const char *path, const char *name,
     /* Boot into the user's home so the shell starts in a familiar place. */
     strncpy(p->cwd, "/home/user", sizeof(p->cwd) - 1);
     p->cwd[sizeof(p->cwd) - 1] = '\0';
+    signal_init_process(p);
 
     /* Standard fds -> serial console. */
     for (int i = 0; i < 3; i++)

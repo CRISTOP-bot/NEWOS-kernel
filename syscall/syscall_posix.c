@@ -6,6 +6,7 @@
  */
 #include <syscall/syscall.h>
 #include <process/proc_process.h>
+#include <process/proc_signal.h>
 #include <mm/mm_usercopy.h>
 #include <mm/mm_vmm.h>
 #include <mm/mm_pmm.h>
@@ -21,6 +22,14 @@
 #include <abi/syscall_abi.h>
 #include <iru_string.h>
 #include <iru_list.h>
+
+/* Linux-compat socket fd support (dbclient/ssh). */
+int net_sock_open(int type, int owner);
+int net_sock_connect(int handle, int owner, u32 ip, u16 port, u32 timeout_ms);
+int net_sock_bind(int handle, int owner, u16 port);
+int net_sock_send(int handle, int owner, const void *buf, u32 len, u32 timeout_ms);
+int net_sock_recv(int handle, int owner, void *buf, u32 len, u32 timeout_ms);
+int net_sock_close(int handle, int owner);
 
 /* POSIX extension set for the int $0x80 dispatcher.
  *
@@ -138,15 +147,15 @@ static long posix_stat_at(struct process *p, u64 upath, u64 ubuf)
 
     if (posix_user_string(path, (const void *)(uintptr_t)upath,
                           sizeof(path)) != 0)
-        return SYSCALL_RET_ERROR;
+        return -14; /* EFAULT */
     if (posix_abs(p, path, abs) != 0)
-        return SYSCALL_RET_ERROR;
+        return -2; /* ENOENT */
     struct vfs_inode *in = vfs_lookup(abs);
     if (!in)
-        return SYSCALL_RET_ERROR;
+        return -2; /* ENOENT */
     fill_stat(in, &st);
     if (copy_to_user((void *)(uintptr_t)ubuf, &st, sizeof(st)) != 0)
-        return SYSCALL_RET_ERROR;
+        return -14; /* EFAULT */
     return 0;
 }
 
@@ -711,7 +720,12 @@ static short posix_fd_revents(struct process *p, int fd, short want)
 {
     struct ipc_pipe_fd *pf;
 
-    if (!p || fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
+    if (!p)
+        return NSH_POLLNVAL;
+    /* Linux-compat socket fds (dbclient/ssh). */
+    if (fd >= 100 && fd < 108)
+        return want & (NSH_POLLIN | NSH_POLLOUT);
+    if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
         return NSH_POLLNVAL;
 
     pf = posix_pipe_of(p, fd);
@@ -1067,12 +1081,13 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_CLOCK_GETTIME: return posix_clock_gettime(f);
     case SYS_TIMES:     return posix_times(f, p);
 
-    /* Signals: the cooperative kernel delivers none, so installation
-     * succeeds against void handlers (SIG_DFL semantics everywhere). */
-    case SYS_RT_SIGACTION:
-    case SYS_RT_SIGPROCMASK:
-    case SYS_SIGALTSTACK:
-        return 0;
+    /* Signals. */
+    case SYS_RT_SIGACTION:  return signal_sys_rt_sigaction(f, p);
+    case SYS_RT_SIGPROCMASK:return signal_sys_rt_sigprocmask(f, p);
+    case SYS_RT_SIGRETURN:  return signal_sys_rt_sigreturn(f, p);
+    case SYS_RT_SIGPENDING: return signal_sys_rt_sigpending(f, p);
+    case SYS_RT_SIGSUSPEND: return signal_sys_rt_sigsuspend(f, p);
+    case SYS_SIGALTSTACK:   return signal_sys_sigaltstack(f, p);
     case SYS_SET_TID_ADDRESS:
         return (long)(p ? p->pid : 0);
 
@@ -1086,6 +1101,260 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_POLL:      return posix_poll(f, p);
     case SYS_SELECT:    return posix_select(f, p);
     case SYS_PSELECT6:  return posix_pselect6(f, p);
+
+    /* ---- Linux socket compat (minimal, for dbclient/ssh) --------------- */
+    case SYS_SOCKET: {
+        /* rdi=domain, rsi=type, rdx=proto */
+        int domain = (int)f->rdi;
+        int type = (int)f->rsi & 0xff; /* strip SOCK_NONBLOCK/CLOEXEC flags */
+        if (!p || domain != 2 /*AF_INET*/ || (type != 1 && type != 2))
+            return SYSCALL_RET_ERROR;
+        int h = net_sock_open(type == 2 ? 1 : 0, (int)p->pid);
+        if (h < 0)
+            return SYSCALL_RET_ERROR;
+        return 100 + h; /* compat fd */
+    }
+    case SYS_CONNECT: {
+        /* rdi=fd, rsi=addr, rdx=addrlen */
+        int fd = (int)f->rdi;
+        struct { u16 fam; u16 port; u32 addr; u8 zero[8]; } sa;
+        if (!p || fd < 100 || fd >= 108)
+            return SYSCALL_RET_ERROR;
+        if (copy_from_user(&sa, (const void *)(uintptr_t)f->rsi, sizeof(sa)) != 0)
+            return SYSCALL_RET_ERROR;
+        /* port/addr are network order */
+        u16 port = (u16)((sa.port >> 8) | (sa.port << 8));
+        u32 ip = ((u32)sa.addr & 0xff) << 24 | ((u32)(sa.addr >> 8) & 0xff) << 16 |
+                 ((u32)(sa.addr >> 16) & 0xff) << 8 | ((u32)(sa.addr >> 24) & 0xff);
+        return net_sock_connect(fd - 100, (int)p->pid, ip, port, 15000);
+    }
+    case SYS_SENDTO: {
+        /* rdi=fd rsi=buf rdx=len r10=flags r8=addr r9=addrlen */
+        int fd = (int)f->rdi;
+        static u8 sbuf[2048];
+        u32 len = (u32)f->rdx;
+        if (!p || fd < 100 || fd >= 108) return SYSCALL_RET_ERROR;
+        if (len > sizeof(sbuf)) len = sizeof(sbuf);
+        if (copy_from_user(sbuf, (const void *)(uintptr_t)f->rsi, len) != 0)
+            return SYSCALL_RET_ERROR;
+        return net_sock_send(fd - 100, (int)p->pid, sbuf, len, 30000);
+    }
+    case SYS_RECVFROM: {
+        int fd = (int)f->rdi;
+        static u8 rbuf[2048];
+        u32 len = (u32)f->rdx;
+        if (!p || fd < 100 || fd >= 108) return SYSCALL_RET_ERROR;
+        if (len > sizeof(rbuf)) len = sizeof(rbuf);
+        long n = net_sock_recv(fd - 100, (int)p->pid, rbuf, len, 30000);
+        if (n > 0 && copy_to_user((void *)(uintptr_t)f->rsi, rbuf, (size_t)n) != 0)
+            return SYSCALL_RET_ERROR;
+        /* src addr not filled (enough for TCP client) */
+        return n;
+    }
+    case SYS_SENDMSG:
+    case SYS_RECVMSG:
+        return SYSCALL_RET_ERROR;
+    case SYS_SHUTDOWN: {
+        int fd = (int)f->rdi;
+        if (!p || fd < 100 || fd >= 108) return SYSCALL_RET_ERROR;
+        return net_sock_close(fd - 100, (int)p->pid);
+    }
+    case SYS_BIND:
+    case SYS_LISTEN:
+    case SYS_ACCEPT:
+        return SYSCALL_RET_ERROR;
+    case SYS_GETSOCKNAME:
+    case SYS_GETPEERNAME: {
+        /* return a zeroed sockaddr_in */
+        struct { u16 fam; u16 port; u32 addr; u8 zero[8]; } sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.fam = 2;
+        if (f->rsi && f->rdx) {
+            u32 alen = sizeof(sa);
+            copy_to_user((void *)(uintptr_t)f->rsi, &sa, sizeof(sa));
+            copy_to_user((void *)(uintptr_t)f->rdx, &alen, sizeof(alen));
+        }
+        return 0;
+    }
+    case SYS_SOCKETPAIR:
+        return SYSCALL_RET_ERROR;
+    case SYS_SETSOCKOPT:
+    case SYS_GETSOCKOPT:
+        return 0;
+
+    /* ---- glibc/static-linux compatibility gaps ----------------------- */
+
+    case SYS_PREAD64: {
+        if (!p)
+            return SYSCALL_RET_ERROR;
+        int fd = (int)f->rdi;
+        void *ubuf = (void *)(uintptr_t)f->rsi;
+        size_t len = (size_t)f->rdx;
+        s64 off = (s64)f->r10;
+        struct vfs_file *file = posix_file(p, fd);
+        if (!file || off < 0)
+            return SYSCALL_RET_ERROR;
+        /* Emulate pread by temporarily moving the file offset. Single-core
+         * cooperative kernel: no concurrent fd users. */
+        u64 saved = file->offset;
+        file->offset = (u64)off;
+        static u8 kbuf[512];
+        long total = 0;
+        while ((size_t)total < len) {
+            size_t chunk = len - (size_t)total > sizeof(kbuf)
+                               ? sizeof(kbuf)
+                               : len - (size_t)total;
+            int n = vfs_read(file, kbuf, chunk);
+            if (n < 0) {
+                total = total ? total : SYSCALL_RET_ERROR;
+                break;
+            }
+            if (n == 0)
+                break;
+            if (copy_to_user((u8 *)ubuf + total, kbuf, (size_t)n) != 0) {
+                total = total ? total : SYSCALL_RET_ERROR;
+                break;
+            }
+            total += n;
+            if ((size_t)n < chunk)
+                break;
+        }
+        file->offset = saved;
+        return total;
+    }
+
+    case SYS_MREMAP:
+        /* No in-place remap support yet; glibc sometimes probes it. */
+        return SYSCALL_RET_ERROR;
+
+    case SYS_OPENAT: {
+        if (!p)
+            return SYSCALL_RET_ERROR;
+        int dirfd = (int)f->rdi;
+        static char path[512];
+        static char abs[512];
+        if (posix_user_string(path, (const void *)(uintptr_t)f->rsi,
+                              sizeof(path)) != 0)
+            return SYSCALL_RET_ERROR;
+
+        int lflags = (int)f->rdx;
+        int flags = 0;
+        int acc = lflags & NSH_O_ACCMODE;
+        if (acc == NSH_O_RDONLY)
+            flags = VFS_O_READ;
+        else if (acc == NSH_O_WRONLY)
+            flags = VFS_O_WRITE;
+        else if (acc == NSH_O_RDWR)
+            flags = VFS_O_READ | VFS_O_WRITE;
+        else
+            return SYSCALL_RET_ERROR;
+        if (lflags & NSH_O_CREAT)
+            flags |= VFS_O_CREATE;
+
+        const char *use = path;
+        if (path[0] != '/') {
+            if (dirfd != -100) /* AT_FDCWD */
+                return SYSCALL_RET_ERROR;
+            if (posix_abs(p, path, abs) != 0)
+                return SYSCALL_RET_ERROR;
+            use = abs;
+        }
+
+        int fd = posix_first_free_fd(p, 0);
+        if (fd < 0)
+            return SYSCALL_RET_ERROR;
+        struct vfs_file *file = vfs_open(use, flags);
+        if (!file)
+            return SYSCALL_RET_ERROR;
+        file->uflags = (u32)lflags;
+        if ((lflags & NSH_O_TRUNC) && file->inode && file->inode->ops &&
+            file->inode->ops->truncate)
+            file->inode->ops->truncate(file->inode, 0);
+        if ((lflags & NSH_O_APPEND) && file->inode)
+            file->offset = file->inode->size;
+        p->fds[fd].file = file;
+        return fd;
+    }
+
+    case SYS_READLINKAT:
+        /* No symlinks in the VFS. */
+        return -22; /* -EINVAL */
+
+    case SYS_GETTID:
+        return (long)(p ? p->pid : 1);
+
+    case SYS_TGKILL:
+        return signal_sys_tgkill(f, p);
+
+    case SYS_PRCTL:
+        /* PR_SET_NAME/PR_GET_NAME and other benign prctls: succeed as no-op
+         * for single-threaded processes. */
+        return 0;
+
+    case SYS_SCHED_GETPARAM: {
+        /* struct sched_param { int sched_priority; } */
+        u32 zero = 0;
+        if (f->rsi && copy_to_user((void *)(uintptr_t)f->rsi, &zero, sizeof(zero)) != 0)
+            return SYSCALL_RET_ERROR;
+        return 0;
+    }
+    case SYS_SCHED_SETSCHEDULER:
+        return 0;
+    case SYS_SCHED_GETSCHEDULER:
+        return 0; /* SCHED_OTHER */
+    case SYS_SCHED_GET_PRIORITY_MAX:
+    case SYS_SCHED_GET_PRIORITY_MIN:
+        return 0;
+
+    case SYS_FUTEX: {
+        /* Minimal single-threaded futex: enough for uncontended glibc paths.
+         * FUTEX_WAIT: return 0 if *uaddr != val else -EAGAIN-ish (-11).
+         * FUTEX_WAKE: return 0 woken. */
+        u32 *uaddr = (u32 *)(uintptr_t)f->rdi;
+        int op = (int)f->rsi & 127; /* mask FUTEX_PRIVATE_FLAG/clock */
+        u32 val = (u32)f->rdx;
+        u32 word = 0;
+        if (op == 0 || op == 9) { /* WAIT / WAIT_BITSET */
+            if (copy_from_user(&word, uaddr, sizeof(word)) != 0)
+                return SYSCALL_RET_ERROR;
+            if (word != val)
+                return -11; /* -EAGAIN */
+            return 0;
+        }
+        if (op == 1 || op == 10) /* WAKE / WAKE_BITSET */
+            return 0;
+        return SYSCALL_RET_ERROR;
+    }
+
+    case SYS_SYSINFO_LINUX: {
+        /* Linux struct sysinfo (x86_64). */
+        struct {
+            long uptime;
+            unsigned long loads[3];
+            unsigned long totalram;
+            unsigned long freeram;
+            unsigned long sharedram;
+            unsigned long bufferram;
+            unsigned long totalswap;
+            unsigned long freeswap;
+            unsigned short procs;
+            unsigned short pad;
+            unsigned long totalhigh;
+            unsigned long freehigh;
+            unsigned int mem_unit;
+            char _f[20 - 2 * sizeof(unsigned long) - sizeof(unsigned int)];
+        } si;
+        memset(&si, 0, sizeof(si));
+        u64 hz = core_time_hz();
+        si.uptime = hz ? (long)(core_time_ticks() / hz) : 0;
+        si.totalram = (unsigned long)pmm_total_frames() * 4096UL;
+        si.freeram = (unsigned long)pmm_free_frames() * 4096UL;
+        si.mem_unit = 1;
+        si.procs = 1;
+        if (copy_to_user((void *)(uintptr_t)f->rdi, &si, sizeof(si)) != 0)
+            return SYSCALL_RET_ERROR;
+        return 0;
+    }
 
     /* Not implemented yet: process plumbing (fork/execve). */
     case SYS_FORK:
