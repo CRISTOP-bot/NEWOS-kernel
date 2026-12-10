@@ -125,6 +125,7 @@ static int fd_inherit(struct process *parent, int pfd,
         vfs_close(child->fds[cfd].file);
     child->fds[cfd].file = NULL;
     child->fds[cfd].data = NULL;
+    child->fds[cfd].sock = 0;
 
     nf = kmalloc(sizeof(*nf));
     if (!nf)
@@ -140,6 +141,7 @@ static int fd_inherit(struct process *parent, int pfd,
         child->fds[cfd].data = cpf;
     }
     child->fds[cfd].file = nf;
+    child->fds[cfd].sock = se->sock;
     return 0;
 }
 
@@ -203,6 +205,15 @@ long syscall_dispatch(struct x64_iframe *f)
             ret = net_sock_send(fd - 100, (int)p->pid, nbuf, nlen, 30000);
             break;
         }
+        if (fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock) {
+            static u8 nbuf[2048];
+            u32 nlen = (u32)len;
+            if (nlen > sizeof(nbuf)) nlen = sizeof(nbuf);
+            if (copy_from_user(nbuf, (const void *)(uintptr_t)f->rsi, nlen) != 0)
+                break;
+            ret = net_sock_send(p->fds[fd].sock - 1, (int)p->pid, nbuf, nlen, 30000);
+            break;
+        }
         if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)
             break;
 
@@ -262,6 +273,16 @@ long syscall_dispatch(struct x64_iframe *f)
             u32 nlen = (u32)len;
             if (nlen > sizeof(nbuf)) nlen = sizeof(nbuf);
             long n = net_sock_recv(fd - 100, (int)p->pid, nbuf, nlen, 30000);
+            if (n > 0 && copy_to_user((void *)(uintptr_t)f->rsi, nbuf, (size_t)n) != 0)
+                break;
+            ret = n;
+            break;
+        }
+        if (fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock) {
+            static u8 nbuf[2048];
+            u32 nlen = (u32)len;
+            if (nlen > sizeof(nbuf)) nlen = sizeof(nbuf);
+            long n = net_sock_recv(p->fds[fd].sock - 1, (int)p->pid, nbuf, nlen, 30000);
             if (n > 0 && copy_to_user((void *)(uintptr_t)f->rsi, nbuf, (size_t)n) != 0)
                 break;
             ret = n;
@@ -423,6 +444,18 @@ long syscall_dispatch(struct x64_iframe *f)
             break;
         if (fd >= 100 && fd < 108) {
             ret = net_sock_close(fd - 100, (int)p->pid);
+            break;
+        }
+        if (fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock) {
+            int h = p->fds[fd].sock - 1;
+            p->fds[fd].sock = 0;
+            if (p->fds[fd].data)
+                ipc_pipe_fd_close((struct ipc_pipe_fd *)p->fds[fd].data);
+            p->fds[fd].data = NULL;
+            if (p->fds[fd].file)
+                vfs_close(p->fds[fd].file);
+            p->fds[fd].file = NULL;
+            ret = net_sock_close(h, (int)p->pid);
             break;
         }
         if (fd < 0 || fd >= PROCESS_MAX_FDS || !p->fds[fd].file)

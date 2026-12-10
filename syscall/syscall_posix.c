@@ -30,6 +30,9 @@ int net_sock_bind(int handle, int owner, u16 port);
 int net_sock_send(int handle, int owner, const void *buf, u32 len, u32 timeout_ms);
 int net_sock_recv(int handle, int owner, void *buf, u32 len, u32 timeout_ms);
 int net_sock_close(int handle, int owner);
+u32 net_ip_local(void);
+u32 net_ip_netmask(void);
+void net_mac_get(u8 mac[6]);
 
 /* POSIX extension set for the int $0x80 dispatcher.
  *
@@ -274,6 +277,37 @@ static long posix_getdents64(struct x64_iframe *f, struct process *p)
 /* Clone one fd of `p` onto another slot of the same process (pipe ends
  * share the pipe with a fresh refcounted handle, files get a private copy
  * so offsets stay independent, matching Linux dup). */
+/* Compat socket handle for an fd: virtual 100..107 numbers and normal
+ * slots installed by dup/dup2 both resolve here (-1 = not a socket). */
+static int posix_sock_handle(struct process *p, int fd)
+{
+    if (fd >= 100 && fd < 108)
+        return fd - 100;
+    if (p && fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock)
+        return p->fds[fd].sock - 1;
+    return -1;
+}
+
+/* Install a compat socket handle into a normal fd slot with a placeholder
+ * file (reads/writes are redirected to the net stack by fd number). */
+static int posix_sock_install(struct process *p, int to, int handle)
+{
+    struct vfs_file *nf = kmalloc(sizeof(*nf));
+
+    if (!nf)
+        return -1;
+    memset(nf, 0, sizeof(*nf));
+    nf->flags = VFS_O_READ | VFS_O_WRITE;
+    if (p->fds[to].data)
+        ipc_pipe_fd_close((struct ipc_pipe_fd *)p->fds[to].data);
+    if (p->fds[to].file)
+        vfs_close(p->fds[to].file);
+    p->fds[to].data = NULL;
+    p->fds[to].file = nf;
+    p->fds[to].sock = handle + 1;
+    return to;
+}
+
 static int posix_fd_dup(struct process *p, int from, int to)
 {
     struct fd_entry *se = &p->fds[from];
@@ -285,6 +319,7 @@ static int posix_fd_dup(struct process *p, int from, int to)
         vfs_close(p->fds[to].file);
     p->fds[to].file = NULL;
     p->fds[to].data = NULL;
+    p->fds[to].sock = 0;
 
     struct vfs_file *nf = kmalloc(sizeof(*nf));
     if (!nf)
@@ -300,6 +335,7 @@ static int posix_fd_dup(struct process *p, int from, int to)
         p->fds[to].data = cpf;
     }
     p->fds[to].file = nf;
+    p->fds[to].sock = se->sock;
     return to;
 }
 
@@ -388,6 +424,84 @@ static void posix_winsize(struct nsh_winsize *ws)
     ws->ws_ypixel = (nsh_u16)h;
 }
 
+/* Minimal ifreq/arpreq handling so busybox ifconfig/arp/route ioctls on a
+ * compat socket fd report the live eth0 identity instead of failing. */
+static long posix_sock_ioctl(struct x64_iframe *f, u64 req)
+{
+    static u8 kbuf[1024];
+    u64 uptr = f->rdx;
+
+    if (!uptr)
+        return SYSCALL_RET_ERROR;
+    memset(kbuf, 0, sizeof(kbuf));
+
+    /* sockaddr_in at offset 16 of struct ifreq (name[16]). */
+    /* SIOCGIFADDR 0x8915, SIOCGIFNETMASK 0x891b, SIOCGIFBRDADDR 0x8919 */
+    if (req == 0x8915 || req == 0x891b || req == 0x8919) {
+        u32 ip = req == 0x891b ? net_ip_netmask() : net_ip_local();
+        if (req == 0x8919)
+            ip = net_ip_local();
+        memcpy(kbuf, "eth0", 4);
+        kbuf[16] = 2; /* AF_INET */
+        kbuf[20] = (u8)(ip >> 24);
+        kbuf[21] = (u8)(ip >> 16);
+        kbuf[22] = (u8)(ip >> 8);
+        kbuf[23] = (u8)ip;
+        return copy_to_user((void *)(uintptr_t)uptr, kbuf, 32) == 0
+                   ? 0 : SYSCALL_RET_ERROR;
+    }
+    /* SIOCGIFFLAGS 0x8913 */
+    if (req == 0x8913) {
+        memcpy(kbuf, "eth0", 4);
+        kbuf[16] = 0x43; /* IFF_UP | IFF_BROADCAST | IFF_RUNNING (lo byte) */
+        return copy_to_user((void *)(uintptr_t)uptr, kbuf, 32) == 0
+                   ? 0 : SYSCALL_RET_ERROR;
+    }
+    /* SIOCGIFHWADDR 0x8927: type at 16 (ARPHRD_ETHER=1), mac at 18. */
+    if (req == 0x8927) {
+        u8 mac[6];
+        memcpy(kbuf, "eth0", 4);
+        kbuf[16] = 1;
+        net_mac_get(mac);
+        memcpy(kbuf + 18, mac, 6);
+        return copy_to_user((void *)(uintptr_t)uptr, kbuf, 32) == 0
+                   ? 0 : SYSCALL_RET_ERROR;
+    }
+    /* SIOCGIFCONF 0x8931: ifconf { int len; void *ptr; } + ifreq array. */
+    if (req == 0x8931) {
+        struct { u32 len; u64 ptr; } ifc;
+        if (copy_from_user(&ifc, (const void *)(uintptr_t)uptr,
+                           sizeof(ifc)) != 0)
+            return SYSCALL_RET_ERROR;
+        memcpy(kbuf, "eth0", 4);
+        kbuf[16] = 2;
+        {
+            u32 ip = net_ip_local();
+            kbuf[20] = (u8)(ip >> 24);
+            kbuf[21] = (u8)(ip >> 16);
+            kbuf[22] = (u8)(ip >> 8);
+            kbuf[23] = (u8)ip;
+        }
+        if (ifc.ptr &&
+            copy_to_user((void *)(uintptr_t)ifc.ptr, kbuf, 32) != 0)
+            return SYSCALL_RET_ERROR;
+        ifc.len = 32;
+        return copy_to_user((void *)(uintptr_t)uptr, &ifc,
+                            sizeof(ifc)) == 0 ? 0 : SYSCALL_RET_ERROR;
+    }
+    /* SIOCGARP 0x8954: report the requested entry as incomplete (flags 0),
+     * which busybox skips, instead of erroring out. */
+    if (req == 0x8954) {
+        if (copy_from_user(kbuf, (const void *)(uintptr_t)uptr, 68) != 0)
+            return SYSCALL_RET_ERROR;
+        memset(kbuf + 16, 0, 14);      /* arp_ha */
+        memset(kbuf + 32, 0, 4);       /* arp_flags */
+        return copy_to_user((void *)(uintptr_t)uptr, kbuf, 68) == 0
+                   ? 0 : SYSCALL_RET_ERROR;
+    }
+    return SYSCALL_RET_ERROR;
+}
+
 static long posix_ioctl(struct x64_iframe *f, struct process *p)
 {
     int fd = (int)f->rdi;
@@ -395,6 +509,8 @@ static long posix_ioctl(struct x64_iframe *f, struct process *p)
     u64 uptr = f->rdx;
     struct vfs_file *file = posix_file(p, fd);
 
+    if (posix_sock_handle(p, fd) >= 0)
+        return posix_sock_ioctl(f, req);
     if (!file)
         return SYSCALL_RET_ERROR;
     switch (req) {
@@ -1056,20 +1172,45 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
 
     /* fd management. */
     case SYS_DUP: {
+        int from = (int)f->rdi;
+
         if (!p)
             return SYSCALL_RET_ERROR;
-        int to = posix_first_free_fd(p, 0);
-        if (to < 0 || posix_fd_dup(p, (int)f->rdi, to) < 0)
-            return SYSCALL_RET_ERROR;
-        return to;
+        if (from >= 100 && from < 108) {
+            int to = posix_first_free_fd(p, 0);
+            if (to < 0)
+                return SYSCALL_RET_ERROR;
+            return posix_sock_install(p, to, from - 100) >= 0
+                       ? to : SYSCALL_RET_ERROR;
+        }
+        {
+            int to = posix_first_free_fd(p, 0);
+            if (to < 0 || posix_fd_dup(p, from, to) < 0)
+                return SYSCALL_RET_ERROR;
+            return to;
+        }
     }
     case SYS_DUP2: {
         int from = (int)f->rdi, to = (int)f->rsi;
-        if (!p || from < 0 || from >= PROCESS_MAX_FDS ||
+
+        if (!p)
+            return SYSCALL_RET_ERROR;
+        if (from >= 100 && from < 108) {
+            if (to >= 100 && to < 108)
+                return to; /* cosmetic alias; rare */
+            if (to < 0 || to >= PROCESS_MAX_FDS)
+                return SYSCALL_RET_ERROR;
+            return posix_sock_install(p, to, from - 100) >= 0
+                       ? to : SYSCALL_RET_ERROR;
+        }
+        if (from == to && from >= 0 && from < PROCESS_MAX_FDS &&
+            p->fds[from].file)
+            return to;
+        if (from < 0 || from >= PROCESS_MAX_FDS ||
             to < 0 || to >= PROCESS_MAX_FDS || !p->fds[from].file)
             return SYSCALL_RET_ERROR;
-        if (from == to)
-            return to;
+        if (to >= 100)
+            return SYSCALL_RET_ERROR;
         if (posix_fd_dup(p, from, to) < 0)
             return SYSCALL_RET_ERROR;
         return to;

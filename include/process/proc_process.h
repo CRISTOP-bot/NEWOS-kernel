@@ -30,6 +30,7 @@ struct x64_iframe;
 struct fd_entry {
     struct vfs_file *file;
     void *data;
+    int sock; /* Linux-compat socket handle+1, 0 = regular file/pipe */
 };
 
 struct process {
