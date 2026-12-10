@@ -62,3 +62,21 @@ void printk(const char *fmt, ...)
     vprintk(fmt, args);
     __builtin_va_end(args);
 }
+
+/* dmesg support: expose the tail of the ring in chronological order. */
+size_t klog_length(void)
+{
+    return klog_head;
+}
+
+size_t klog_copy_last(void *buf, size_t len)
+{
+    size_t avail = klog_head < KLOG_RING_SIZE ? klog_head : KLOG_RING_SIZE;
+    size_t n = len < avail ? len : avail;
+    u8 *out = (u8 *)buf;
+    size_t start = (klog_head + KLOG_RING_SIZE - n) % KLOG_RING_SIZE;
+
+    for (size_t i = 0; i < n; i++)
+        out[i] = klog_ring_data[(start + i) % KLOG_RING_SIZE];
+    return n;
+}

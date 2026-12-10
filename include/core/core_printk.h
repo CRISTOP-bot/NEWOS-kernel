@@ -28,6 +28,11 @@ void vprintk(const char *fmt, __builtin_va_list args);
 /* Called very early by arch_main to wire serial + console backends. */
 void printk_init(void);
 
+/* Copy the last `len` bytes of the kernel log ring into `buf` (oldest first).
+ * Returns the number of bytes copied. Used by the syslog syscall for dmesg. */
+size_t klog_copy_last(void *buf, size_t len);
+size_t klog_length(void);
+
 #define pr_emerg(...)   printk_lvl(KLOG_EMERG,   __VA_ARGS__)
 #define pr_alert(...)   printk_lvl(KLOG_ALERT,   __VA_ARGS__)
 #define pr_crit(...)    printk_lvl(KLOG_CRIT,    __VA_ARGS__)

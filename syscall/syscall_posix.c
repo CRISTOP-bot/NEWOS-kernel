@@ -1081,6 +1081,29 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_STAT:
     case SYS_LSTAT:     return posix_stat_at(p, f->rdi, f->rsi);
     case SYS_STATFS:    return posix_statfs_path(p, f->rdi, f->rsi);
+    case SYS_SYSLOG: {
+        /* dmesg: 3=READ_ALL, 4=READ_CLEAR, 5=CLEAR, 6=READ_LEN. */
+        int action = (int)f->rdi;
+        if (action == 6)
+            return (long)klog_length();
+        if (action == 10) /* SYSLOG_ACTION_SIZE_BUFFER */
+            return 65536;
+        if (action == 5)
+            return 0; /* ring is append-only; no destructive clear */
+        if (action == 3 || action == 4) {
+            static u8 logbuf[4096];
+            u32 len = (u32)f->rdx;
+            if (!f->rsi || len == 0)
+                return 0;
+            if (len > sizeof(logbuf))
+                len = sizeof(logbuf);
+            size_t n = klog_copy_last(logbuf, len);
+            if (copy_to_user((void *)(uintptr_t)f->rsi, logbuf, n) != 0)
+                return -14;
+            return (long)n;
+        }
+        return 0;
+    }
     case SYS_FSTATFS: {
         struct newos_statfs st;
         if (!posix_file(p, (int)f->rdi))
