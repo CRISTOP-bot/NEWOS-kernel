@@ -167,7 +167,8 @@
  * FIXED FORMAT for v1: 48000 Hz, stereo, 16-bit signed little-endian. */
 #define SYS_AUDIO_OPEN  478  /* -> handle (>=0) or -1 (no codec/buffer) */
 #define SYS_AUDIO_WRITE 479  /* rdi=handle rsi=pcm rdx=bytes -> bytes played */
-#define SYS_AUDIO_CLOSE 480  /* rdi=handle -> 0 */
+#define SYS_AUDIO_CLOSE 480
+#define SYS_SPAWN4     481  /* SPAWN3 + r9=stderr fd (-1=default) */  /* rdi=handle -> 0 */
 #define AUDIO_RATE      48000u
 #define AUDIO_CHANNELS  2u
 #define AUDIO_BITS      16u
