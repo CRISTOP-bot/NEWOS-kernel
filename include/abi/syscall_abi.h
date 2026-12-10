@@ -143,6 +143,8 @@
 #define SYS_NET_DNS     477  /* rdi=name rsi=ips rdx=max -> count */
 
 /* Linux x86_64 socket syscalls (minimal compat for musl clients). */
+#define SYS_STATFS      137
+#define SYS_FSTATFS     138
 #define SYS_SOCKET      41
 #define SYS_CONNECT     42
 #define SYS_ACCEPT      43

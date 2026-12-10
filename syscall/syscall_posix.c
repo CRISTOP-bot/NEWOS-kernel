@@ -159,6 +159,53 @@ static long posix_stat_at(struct process *p, u64 upath, u64 ubuf)
     return 0;
 }
 
+/* Linux struct statfs on x86_64 (120 bytes). All NEWOS mounts are RAM
+ * backed; report the physical frame pool so `df` shows something honest. */
+struct newos_statfs {
+    long f_type;
+    long f_bsize;
+    unsigned long f_blocks;
+    unsigned long f_bfree;
+    unsigned long f_bavail;
+    unsigned long f_files;
+    unsigned long f_ffree;
+    int f_fsid[2];
+    long f_namelen;
+    long f_frsize;
+    long f_spare[5];
+};
+
+static void fill_statfs(struct newos_statfs *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->f_type = 0x858458f6; /* TMPFS_MAGIC */
+    st->f_bsize = 4096;
+    st->f_frsize = 4096;
+    st->f_blocks = pmm_total_frames();
+    st->f_bfree = pmm_free_frames();
+    st->f_bavail = st->f_bfree;
+    st->f_namelen = 255;
+}
+
+static long posix_statfs_path(struct process *p, u64 upath, u64 ubuf)
+{
+    static char path[512];
+    static char abs[512];
+    struct newos_statfs st;
+
+    if (posix_user_string(path, (const void *)(uintptr_t)upath,
+                          sizeof(path)) != 0)
+        return -14; /* EFAULT */
+    if (posix_abs(p, path, abs) != 0)
+        return -2;  /* ENOENT */
+    if (!vfs_lookup(abs))
+        return -2;
+    fill_statfs(&st);
+    if (copy_to_user((void *)(uintptr_t)ubuf, &st, sizeof(st)) != 0)
+        return -14;
+    return 0;
+}
+
 static long posix_fstat(struct x64_iframe *f, struct process *p)
 {
     struct vfs_file *file = posix_file(p, (int)f->rdi);
@@ -1033,6 +1080,16 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     /* Filesystem. */
     case SYS_STAT:
     case SYS_LSTAT:     return posix_stat_at(p, f->rdi, f->rsi);
+    case SYS_STATFS:    return posix_statfs_path(p, f->rdi, f->rsi);
+    case SYS_FSTATFS: {
+        struct newos_statfs st;
+        if (!posix_file(p, (int)f->rdi))
+            return -9; /* EBADF */
+        fill_statfs(&st);
+        if (copy_to_user((void *)(uintptr_t)f->rsi, &st, sizeof(st)) != 0)
+            return -14;
+        return 0;
+    }
     case SYS_NEWFSTATAT: return posix_stat_at(p, f->rsi, f->rdx);
     case SYS_FSTAT:     return posix_fstat(f, p);
     case SYS_GETDENTS64: return posix_getdents64(f, p);
