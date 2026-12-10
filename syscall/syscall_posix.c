@@ -983,67 +983,93 @@ static long posix_poll(struct x64_iframe *f, struct process *p)
     }
 }
 
-/* Shared select core: the fd_sets are 1024-bit masks, but NEWOS processes
- * have PROCESS_MAX_FDS slots, so only the first 64 bits can ever be set. */
-static int posix_select_bits(struct process *p, u64 rbits, u64 wbits,
-                             u64 *rout, u64 *wout, u64 *eout)
+/* Shared select core: the fd_sets are 1024-bit masks. NEWOS processes
+ * have PROCESS_MAX_FDS slots plus the Linux-compat socket numbers
+ * 100..107, so the first 128 bits are honoured (two u64 words). */
+#define SELECT_WORDS 2
+
+static int select_word_has(const u64 *bits, int fd)
 {
-    u64 r = 0, w = 0, e = 0;
+    return (int)((bits[fd >> 6] >> (fd & 63)) & 1ull);
+}
+
+static void select_word_set(u64 *bits, int fd)
+{
+    bits[fd >> 6] |= 1ull << (fd & 63);
+}
+
+static int posix_select_bits(struct process *p, const u64 *rbits,
+                             const u64 *wbits, u64 *rout, u64 *wout,
+                             u64 *eout)
+{
+    u64 r[SELECT_WORDS] = { 0, 0 }, w[SELECT_WORDS] = { 0, 0 };
+    u64 e[SELECT_WORDS] = { 0, 0 };
     int ready = 0;
 
-    for (int fd = 0; fd < 64; fd++) {
+    for (int fd = 0; fd < 64 * SELECT_WORDS; fd++) {
         short want = 0;
-        if (rbits & (1ull << fd))
+        if (select_word_has(rbits, fd))
             want |= NSH_POLLIN;
-        if (wbits & (1ull << fd))
+        if (select_word_has(wbits, fd))
             want |= NSH_POLLOUT;
         if (!want)
             continue;
         short rev = posix_fd_revents(p, fd, want);
         if (rev & NSH_POLLNVAL) {
-            e |= 1ull << fd;
+            select_word_set(e, fd);
             ready++;
         } else {
             if (rev & (NSH_POLLIN | NSH_POLLHUP))
-                r |= 1ull << fd;
+                select_word_set(r, fd);
             if (rev & NSH_POLLOUT)
-                w |= 1ull << fd;
+                select_word_set(w, fd);
             if (rev & NSH_POLLERR)
-                e |= 1ull << fd;
+                select_word_set(e, fd);
             if (rev & (NSH_POLLIN | NSH_POLLOUT | NSH_POLLERR | NSH_POLLHUP))
                 ready++;
         }
     }
-    *rout = r;
-    *wout = w;
-    *eout = e;
+    for (int i = 0; i < SELECT_WORDS; i++) {
+        rout[i] = r[i];
+        wout[i] = w[i];
+        eout[i] = e[i];
+    }
     return ready;
 }
 
 static long posix_select_wait(struct x64_iframe *f, struct process *p,
                               u64 ur, u64 uw, u64 ue, long timeout_ms)
 {
-    u64 rbits = 0, wbits = 0, ebits = 0;
+    u64 rbits[SELECT_WORDS] = { 0, 0 }, wbits[SELECT_WORDS] = { 0, 0 };
+    u64 ebits[SELECT_WORDS] = { 0, 0 };
     u64 start = core_time_ticks();
     u64 budget = posix_timeout_ticks(timeout_ms);
     int infinite = timeout_ms < 0;
+    size_t setbytes = sizeof(rbits);
 
-    if ((ur && copy_from_user(&rbits, (const void *)(uintptr_t)ur, 8) != 0) ||
-        (uw && copy_from_user(&wbits, (const void *)(uintptr_t)uw, 8) != 0) ||
-        (ue && copy_from_user(&ebits, (const void *)(uintptr_t)ue, 8) != 0))
+    if ((ur && copy_from_user(rbits, (const void *)(uintptr_t)ur,
+                               setbytes) != 0) ||
+        (uw && copy_from_user(wbits, (const void *)(uintptr_t)uw,
+                               setbytes) != 0) ||
+        (ue && copy_from_user(ebits, (const void *)(uintptr_t)ue,
+                               setbytes) != 0))
         return SYSCALL_RET_ERROR;
+    (void)ebits; /* exception inputs are reported, not waited on */
 
     for (;;) {
-        u64 ro, wo, eo;
-        int ready = posix_select_bits(p, rbits, wbits, &ro, &wo, &eo);
+        u64 ro[SELECT_WORDS], wo[SELECT_WORDS], eo[SELECT_WORDS];
+        int ready = posix_select_bits(p, rbits, wbits, ro, wo, eo);
         int done = ready > 0 ||
                    (!infinite && core_time_ticks() - start >= budget);
 
         if (done) {
             /* POSIX clears the sets that did not fire. */
-            if ((ur && copy_to_user((void *)(uintptr_t)ur, &ro, 8) != 0) ||
-                (uw && copy_to_user((void *)(uintptr_t)uw, &wo, 8) != 0) ||
-                (ue && copy_to_user((void *)(uintptr_t)ue, &eo, 8) != 0))
+            if ((ur && copy_to_user((void *)(uintptr_t)ur, ro,
+                                     setbytes) != 0) ||
+                (uw && copy_to_user((void *)(uintptr_t)uw, wo,
+                                     setbytes) != 0) ||
+                (ue && copy_to_user((void *)(uintptr_t)ue, eo,
+                                     setbytes) != 0))
                 return SYSCALL_RET_ERROR;
             return ready;
         }
