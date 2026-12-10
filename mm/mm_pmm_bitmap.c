@@ -120,8 +120,9 @@ int pmm_block_alloc(int order, u64 *frame_out)
     if (count > g_total_frames)
         return -1;
 
-    /* Linear scan for a run of free frames. Backend can be upgraded to a
-     * buddy structure later (mm/pmm/buddy.c). */
+    /* Buddy-aligned scan: only count-aligned runs are considered, which
+     * keeps large blocks from being straddled by single-frame allocations
+     * at odd offsets and bounds the search to total/count candidates. */
     size_t bit = 0;
     while (bit + count <= g_total_frames) {
         if (block_is_free(bit, order)) {
@@ -132,7 +133,7 @@ int pmm_block_alloc(int order, u64 *frame_out)
             *frame_out = pmm_bit_to_frame(bit);
             return 0;
         }
-        bit++;
+        bit += count;
     }
     return -1;
 }

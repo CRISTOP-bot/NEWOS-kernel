@@ -218,6 +218,54 @@ static const struct {
       _binary_sysrestore_elf_end },
 };
 
+/* Zero-copy read-only file backed directly by an embedded blob. Used for
+ * the large game-data blobs (doom1.wad, pak0.pak): copying them into tmpfs
+ * duplicated ~23 MiB of RAM and pushed 128 MiB boots out of frame pool. */
+struct blob_ref {
+    const u8 *data;
+    u64 size;
+};
+
+static int blob_read(struct vfs_file *f, void *buf, size_t len, size_t *got)
+{
+    const struct blob_ref *ref = f->inode->private;
+    u64 avail;
+
+    *got = 0;
+    if (!ref || f->offset >= ref->size)
+        return 0;
+    avail = ref->size - f->offset;
+    if (avail > len)
+        avail = len;
+    memcpy(buf, ref->data + f->offset, (size_t)avail);
+    *got = (size_t)avail;
+    return 0;
+}
+
+static struct inode_ops blob_ops = {
+    .read = blob_read,
+};
+
+static struct blob_ref blob_ref_wad;
+static struct blob_ref blob_ref_pak;
+
+static void install_blob_ref(const char *path, const u8 *data, size_t len,
+                             struct blob_ref *ref)
+{
+    struct vfs_inode *node;
+    if (vfs_create(path) != 0)
+        return;
+    node = vfs_lookup(path);
+    if (!node)
+        return;
+    ref->data = data;
+    ref->size = len;
+    node->ops = &blob_ops;
+    node->private = ref;
+    node->size = len;
+    node->mode = VFS_MODE_REG | 0444;
+}
+
 static void install_blob(const char *path, const u8 *data, size_t len,
                          struct vfs_inode *parent)
 {
@@ -529,10 +577,6 @@ void initramfs_init(void)
               _binary_nanorc_end },
             { "/usr/share/zcode/mini.z3", _binary_mini_z3_start,
               _binary_mini_z3_end },
-            { "/usr/share/doom/doom1.wad", _binary_doom1_wad_start,
-              _binary_doom1_wad_end },
-            { "/baseq2/pak0.pak", _binary_q2pak0_pak_start,
-              _binary_q2pak0_pak_end },
         };
         for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
             size_t len = (size_t)(files[i].end - files[i].start);
@@ -549,6 +593,24 @@ void initramfs_init(void)
             vfs_close(pf);
             pr_info("initramfs: installed %s (%zu bytes)\n", files[i].path,
                     len);
+        }
+    }
+
+    /* Large game-data blobs: referenced in place, not copied (see above). */
+    {
+        size_t wad_len = (size_t)(_binary_doom1_wad_end - _binary_doom1_wad_start);
+        size_t pak_len = (size_t)(_binary_q2pak0_pak_end - _binary_q2pak0_pak_start);
+        if (wad_len) {
+            install_blob_ref("/usr/share/doom/doom1.wad",
+                             _binary_doom1_wad_start, wad_len, &blob_ref_wad);
+            pr_info("initramfs: referenced /usr/share/doom/doom1.wad (%zu bytes)\n",
+                    wad_len);
+        }
+        if (pak_len) {
+            install_blob_ref("/baseq2/pak0.pak",
+                             _binary_q2pak0_pak_start, pak_len, &blob_ref_pak);
+            pr_info("initramfs: referenced /baseq2/pak0.pak (%zu bytes)\n",
+                    pak_len);
         }
     }
 
