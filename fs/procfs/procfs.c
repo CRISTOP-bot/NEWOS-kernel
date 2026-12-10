@@ -12,6 +12,10 @@
 #include <core/core_version.h>
 #include <core/core_cpuinfo.h>
 #include <mm/mm_pmm.h>
+/* net_stack.h getters, declared locally: the FS layer may not import NET. */
+u32 net_ip_local(void);
+u32 net_ip_netmask(void);
+u32 net_ip_gateway(void);
 #include <iru_format.h>
 #include <iru_string.h>
 
@@ -31,6 +35,15 @@ enum procfs_kind {
     PROCFS_CPUINFO,
     PROCFS_FILESYSTEMS,
     PROCFS_MOUNTS,
+    PROCFS_NET_ROUTE,
+    PROCFS_NET_ARP,
+    PROCFS_NET_TCP,
+    PROCFS_NET_UDP,
+    PROCFS_NET_TCP6,
+    PROCFS_NET_UDP6,
+    PROCFS_NET_RAW,
+    PROCFS_NET_RAW6,
+    PROCFS_NET_UNIX,
 };
 
 struct procfs_file {
@@ -56,6 +69,25 @@ static const char procfs_filesystems[] =
 
 /* The synthetic root is a RAM-backed tree; these entries describe the
  * current fixed mount set. They are intentionally read-only. */
+static const struct procfs_file procfs_net_files[] = {
+    { "route", PROCFS_NET_ROUTE },
+    { "arp",   PROCFS_NET_ARP   },
+    { "tcp",   PROCFS_NET_TCP   },
+    { "udp",   PROCFS_NET_UDP   },
+    { "tcp6",  PROCFS_NET_TCP6  },
+    { "udp6",  PROCFS_NET_UDP6  },
+    { "raw",   PROCFS_NET_RAW   },
+    { "raw6",  PROCFS_NET_RAW6  },
+    { "unix",  PROCFS_NET_UNIX  },
+};
+
+/* proc net files use little-endian hex IPv4 words (host order reversed). */
+static unsigned long procfs_hex_le(u32 ip)
+{
+    return (unsigned long)(((ip & 0xffu) << 24) | ((ip & 0xff00u) << 8) |
+                           ((ip >> 8) & 0xff00u) | ((ip >> 24) & 0xffu));
+}
+
 static const char procfs_mounts[] =
     "tmpfs / tmpfs rw 0 0\n"
     "devfs /dev devfs rw 0 0\n"
@@ -129,6 +161,43 @@ static size_t procfs_render(enum procfs_kind kind, char *buf, size_t size)
 
     case PROCFS_MOUNTS:
         return procfs_copy(buf, size, procfs_mounts);
+
+    case PROCFS_NET_ROUTE: {
+        u32 local = net_ip_local();
+        u32 mask = net_ip_netmask();
+        u32 gw = net_ip_gateway();
+        u32 net = local & mask;
+        return procfs_format(buf, size,
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+            "eth0\t%08lX\t00000000\t0001\t0\t0\t0\t%08lX\t1500\t0\t0\n"
+            "eth0\t00000000\t%08lX\t0003\t0\t0\t0\t00000000\t1500\t0\t0\n",
+            procfs_hex_le(net), procfs_hex_le(mask), procfs_hex_le(gw));
+    }
+
+    case PROCFS_NET_ARP:
+        return procfs_copy(buf, size,
+            "IP address\tHW type\tFlags\tHW address\tMask\tDevice\n");
+
+    case PROCFS_NET_TCP:
+        return procfs_copy(buf, size,
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+
+    case PROCFS_NET_UDP:
+        return procfs_copy(buf, size,
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n");
+
+    case PROCFS_NET_RAW:
+        return procfs_copy(buf, size,
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+
+    case PROCFS_NET_TCP6:
+    case PROCFS_NET_UDP6:
+    case PROCFS_NET_RAW6:
+        return procfs_copy(buf, size, "");
+
+    case PROCFS_NET_UNIX:
+        return procfs_copy(buf, size,
+            "Num\tRefCount\tProtocol\tFlags\tType\tSt\tInode\tPath\n");
     }
 
     return (size_t)-1;
@@ -199,6 +268,27 @@ struct vfs_inode *procfs_mount(struct vfs_inode *parent)
             pr_warn("procfs: failed to create /proc/%s\n",
                     procfs_files[i].name);
             return NULL;
+        }
+    }
+
+    {
+        struct vfs_inode *netdir =
+            vfs_alloc_inode(root, "net", VFS_MODE_DIR | 0555,
+                            &procfs_root_ops, NULL);
+        if (!netdir) {
+            pr_warn("procfs: failed to create /proc/net\n");
+            return NULL;
+        }
+        for (size_t i = 0; i < sizeof(procfs_net_files) / sizeof(procfs_net_files[0]); i++) {
+            struct vfs_inode *nin =
+                vfs_alloc_inode(netdir, procfs_net_files[i].name,
+                                VFS_MODE_REG | 0444, &procfs_file_ops,
+                                (void *)&procfs_net_files[i]);
+            if (!nin) {
+                pr_warn("procfs: failed to create /proc/net/%s\n",
+                        procfs_net_files[i].name);
+                return NULL;
+            }
         }
     }
 
