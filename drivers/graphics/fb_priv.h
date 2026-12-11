@@ -75,5 +75,8 @@ void fbcon_insert_chars(u64 n);
 void fbcon_delete_chars(u64 n);
 void fbcon_erase_chars(u64 n);
 void fbcon_sgr(int n);
+void fbcon_save_cursor(void);
+void fbcon_restore_cursor(void);
+void fbcon_private_mode(char final, int n);
 
 #endif

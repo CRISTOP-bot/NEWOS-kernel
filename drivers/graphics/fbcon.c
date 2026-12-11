@@ -37,17 +37,10 @@ static void fbcon_putchar(char c)
                        c == '*' || c == '+' || c == '-' || c == '.') {
                 fbcon_charset = 1;  /* ESC ( B / ESC ) 0 and friends */
             } else if (c == '7') {
-                fbcon_save_cc = fbcon_cc;
-                fbcon_save_cr = fbcon_cr;
+                fbcon_save_cursor();
                 fbcon_esc = 0;
             } else if (c == '8') {
-                fbcon_hide_cursor();
-                fbcon_cc = fbcon_save_cc;
-                fbcon_cr = fbcon_save_cr;
-                if (fbcon_cc >= fbcon_cols)
-                    fbcon_cc = fbcon_cols - 1;
-                if (fbcon_cr >= fbcon_rows)
-                    fbcon_cr = fbcon_rows - 1;
+                fbcon_restore_cursor();
                 fbcon_esc = 0;
                 fbcon_cursor_draw();
             } else if (c == 'D') {
@@ -157,25 +150,15 @@ static void fbcon_putchar(char c)
                 fbcon_sgr(n);
                 break;
             case 's':
-                fbcon_save_cc = fbcon_cc;
-                fbcon_save_cr = fbcon_cr;
+                fbcon_save_cursor();
                 break;
             case 'u':
-                fbcon_hide_cursor();
-                fbcon_cc = fbcon_save_cc;
-                fbcon_cr = fbcon_save_cr;
-                if (fbcon_cc >= fbcon_cols)
-                    fbcon_cc = fbcon_cols - 1;
-                if (fbcon_cr >= fbcon_rows)
-                    fbcon_cr = fbcon_rows - 1;
+                fbcon_restore_cursor();
                 break;
             case 'h':
             case 'l':
-                if (fbcon_priv && p0 == 25) {
-                    fbcon_visible = (c == 'h');
-                    if (!fbcon_visible)
-                        fbcon_hide_cursor();
-                }
+                if (fbcon_priv)
+                    fbcon_private_mode(c, n);
                 break;
             default:
                 /* Unsupported CSI (scroll regions, device reports...). */

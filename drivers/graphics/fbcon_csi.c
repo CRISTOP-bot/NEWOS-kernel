@@ -6,9 +6,10 @@
  */
 
 /* CSI (ESC [ ... final byte) command handlers for the framebuffer text
- * console: cursor movement, line/character erase, line/character insert
- * and delete, and SGR attribute parsing. fbcon_putchar() in fbcon.c owns
- * the escape state machine and dispatches here. */
+ * console: cursor movement, cursor save/restore, DECTCEM visibility,
+ * line/character erase, line/character insert and delete, and SGR
+ * attribute parsing. fbcon_putchar() in fbcon.c owns the escape state
+ * machine and dispatches here. */
 #include <drivers/fb.h>
 #include <iru_string.h>
 #include "fb_priv.h"
@@ -265,6 +266,52 @@ void fbcon_sgr(int n)
             /* 24-bit color: skip r;g;b instead of misreading them as SGR
              * codes (a literal 0 would reset the whole attribute). */
             k += 4;
+        }
+    }
+}
+
+/* Cursor save/restore shared by ESC 7 / ESC 8 (DECSC/DECRC) and by
+ * ANSI CSI s (SCOSC) / CSI u (SCORC), both dispatched in fbcon.c: all
+ * pairs use the one saved-position slot, keeping only the cell
+ * coordinates (no SGR or charset state, as before). Restore erases the
+ * drawn cursor, moves, and clamps into the grid; the caller redraws
+ * the cursor. */
+void fbcon_save_cursor(void)
+{
+    fbcon_save_cc = fbcon_cc;
+    fbcon_save_cr = fbcon_cr;
+}
+
+void fbcon_restore_cursor(void)
+{
+    fbcon_hide_cursor();
+    fbcon_cc = fbcon_save_cc;
+    fbcon_cr = fbcon_save_cr;
+    if (fbcon_cc >= fbcon_cols)
+        fbcon_cc = fbcon_cols - 1;
+    if (fbcon_cr >= fbcon_rows)
+        fbcon_cr = fbcon_rows - 1;
+}
+
+/* Private-mode CSI ... h/l (the parser in fbcon.c sets fbcon_priv on
+ * the '?' prefix). Only DECTCEM is implemented: mode 25 shows ('h') or
+ * hides ('l') the text cursor. Hiding erases the currently drawn block
+ * at once; fbcon_cursor_draw() in fbcon_draw.c then refuses to paint a
+ * new one while fbcon_visible is clear, whichever path asks for it, and
+ * showing lets the parser's post-CSI draw paint it again. Every
+ * parameter is scanned, not just the first, so combined sequences such
+ * as CSI ? 1049;25h and CSI ? 25;2004l also take effect; other private
+ * modes are ignored. */
+void fbcon_private_mode(char final, int n)
+{
+    int k;
+
+    for (k = 0; k < n; k++) {
+        if (fbcon_p[k] == 25) {
+            fbcon_visible = (final == 'h');
+            if (!fbcon_visible)
+                fbcon_hide_cursor();
+            break;
         }
     }
 }
