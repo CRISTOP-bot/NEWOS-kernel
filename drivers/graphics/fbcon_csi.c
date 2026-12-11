@@ -288,9 +288,9 @@ void fbcon_restore_cursor(void)
     fbcon_cc = fbcon_save_cc;
     fbcon_cr = fbcon_save_cr;
     if (fbcon_cc >= fbcon_cols)
-        fbcon_cc = fbcon_cols - 1;
+        fbcon_cc = fbcon_cols ? fbcon_cols - 1 : 0;
     if (fbcon_cr >= fbcon_rows)
-        fbcon_cr = fbcon_rows - 1;
+        fbcon_cr = fbcon_rows ? fbcon_rows - 1 : 0;
 }
 
 /* Private-mode CSI ... h/l (the parser in fbcon.c sets fbcon_priv on
@@ -311,7 +311,6 @@ void fbcon_private_mode(char final, int n)
             fbcon_visible = (final == 'h');
             if (!fbcon_visible)
                 fbcon_hide_cursor();
-            break;
         }
     }
 }

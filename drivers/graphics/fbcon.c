@@ -70,7 +70,7 @@ static void fbcon_putchar(char c)
         if (c >= 0x20 && c <= 0x2F)
             return;                 /* intermediate byte */
         if (c < 0x40 || c > 0x7E) {
-            fbcon_esc = fbcon_csi = 0;
+            fbcon_esc = fbcon_csi = fbcon_priv = 0;
             return;
         }
         fbcon_esc = fbcon_csi = 0;
@@ -168,6 +168,7 @@ static void fbcon_putchar(char c)
         for (int i = 0; i < 8; i++)
             fbcon_p[i] = 0;
         fbcon_np = 0;
+        fbcon_priv = 0;
         fbcon_cursor_draw();
         return;
     }
