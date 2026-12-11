@@ -16,6 +16,7 @@
 u32 net_ip_local(void);
 u32 net_ip_netmask(void);
 u32 net_ip_gateway(void);
+int net_sock_render(char *buf, size_t size, int udp);
 /* sched_visit() (SYS_PS introspection), declared locally for the same
  * reason: the FS layer may not import PROC. Only the count is used. */
 struct process;
@@ -237,12 +238,10 @@ static size_t procfs_render(enum procfs_kind kind, char *buf, size_t size)
             "IP address\tHW type\tFlags\tHW address\tMask\tDevice\n");
 
     case PROCFS_NET_TCP:
-        return procfs_copy(buf, size,
-            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+        return (size_t)net_sock_render(buf, size, 0);
 
     case PROCFS_NET_UDP:
-        return procfs_copy(buf, size,
-            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n");
+        return (size_t)net_sock_render(buf, size, 1);
 
     case PROCFS_NET_RAW:
         return procfs_copy(buf, size,
