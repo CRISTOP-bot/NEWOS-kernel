@@ -16,6 +16,10 @@
 u32 net_ip_local(void);
 u32 net_ip_netmask(void);
 u32 net_ip_gateway(void);
+/* sched_visit() (SYS_PS introspection), declared locally for the same
+ * reason: the FS layer may not import PROC. Only the count is used. */
+struct process;
+void sched_visit(void (*fn)(struct process *p, void *arg), void *arg);
 #include <iru_format.h>
 #include <iru_string.h>
 
@@ -33,6 +37,7 @@ enum procfs_kind {
     PROCFS_UPTIME,
     PROCFS_MEMINFO,
     PROCFS_CPUINFO,
+    PROCFS_STAT,
     PROCFS_FILESYSTEMS,
     PROCFS_MOUNTS,
     PROCFS_NET_ROUTE,
@@ -57,6 +62,7 @@ static const struct procfs_file procfs_files[] = {
     { "uptime",      PROCFS_UPTIME      },
     { "meminfo",     PROCFS_MEMINFO     },
     { "cpuinfo",     PROCFS_CPUINFO     },
+    { "stat",        PROCFS_STAT        },
     { "filesystems", PROCFS_FILESYSTEMS },
     { "mounts",      PROCFS_MOUNTS      },
 };
@@ -117,6 +123,37 @@ static size_t procfs_copy(char *buf, size_t size, const char *text)
     return n;
 }
 
+/* Days from civil date (Hinnant's algorithm), as in the syscall layer's
+ * epoch_now(): NEWOS has no exported boot-epoch helper, so /proc/stat
+ * derives btime from the CMOS wall clock (core_time_wallclock) minus
+ * uptime. Returns 0 on RTC failure/invalid result. */
+static s64 procfs_days_from_civil(s64 y, u32 m, u32 d)
+{
+    y -= m <= 2;
+    s64 era = (y >= 0 ? y : y - 399) / 400;
+    u32 yoe = (u32)(y - era * 400);
+    u32 doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    u32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (s64)doe - 719468;
+}
+
+static u64 procfs_btime(u64 ticks, u64 hz)
+{
+    struct nsh_time t;
+    if (core_time_wallclock(&t) != 0)
+        return 0;
+    s64 now = procfs_days_from_civil((s64)t.year, t.mon, t.day) * 86400 +
+              (s64)t.hour * 3600 + (s64)t.min * 60 + t.sec;
+    s64 btime = now - (s64)(hz ? ticks / hz : 0);
+    return btime > 0 ? (u64)btime : 0;
+}
+
+static void procfs_count_process(struct process *p, void *arg)
+{
+    (void)p;
+    (*(u64 *)arg)++;
+}
+
 static size_t procfs_render(enum procfs_kind kind, char *buf, size_t size)
 {
     switch (kind) {
@@ -155,6 +192,27 @@ static size_t procfs_render(enum procfs_kind kind, char *buf, size_t size)
 
     case PROCFS_CPUINFO:
         return arch_cpuinfo_render(buf, size);
+
+    case PROCFS_STAT: {
+        /* NEWOS has no per-mode CPU accounting (no user/nice/system
+         * split anywhere; times() likewise falls back to raw ticks)
+         * and no intr/ctxt counters, so those lines stay omitted and
+         * the unmeasured cpu fields are honest zeros. Elapsed PIT
+         * ticks go to idle, keeping the field sum equal to total
+         * elapsed ticks. processes is the live resident count
+         * (runnable + zombie via sched_visit, as SYS_PS sees it);
+         * NEWOS keeps no cumulative fork counter to report instead.
+         * The whole body is well under the 512-byte content buffer. */
+        u64 hz = core_time_hz();
+        u64 ticks = core_time_ticks();
+        u64 processes = 0;
+        sched_visit(procfs_count_process, &processes);
+        return procfs_format(buf, size,
+            "cpu  0 0 0 %llu 0 0 0 0 0 0\n"
+            "btime %llu\n"
+            "processes %llu\n",
+            ticks, procfs_btime(ticks, hz), processes);
+    }
 
     case PROCFS_FILESYSTEMS:
         return procfs_copy(buf, size, procfs_filesystems);
