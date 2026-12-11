@@ -5,6 +5,7 @@
 #include <core/core_printk.h>
 #include <iru_string.h>
 #include <x86_frame.h>
+#include <x86_fpu.h>
 
 #define SIG_RET_ERROR (-1)
 
@@ -165,12 +166,22 @@ void signal_deliver(struct x64_iframe *f)
         return;
     }
 
-    /* Build rt_sigframe on user stack. */
+    /* Build rt_sigframe on user stack. The alternate stack is used only
+     * when the whole frame fits in it (plus 16 bytes of alignment slop)
+     * and ss_sp + ss_size does not wrap: signal_sys_sigaltstack accepts
+     * any installed size, so without this check an undersized altstack
+     * would place the frame below ss_sp and copy_to_user would happily
+     * overwrite whatever heap object sits underneath the buffer. */
     u64 usp = f->rsp;
     if ((ka->sa_flags & K_SA_ONSTACK) &&
         !(p->sig.altstack.ss_flags & K_SS_DISABLE) &&
         p->sig.altstack.ss_sp) {
-        usp = (u64)(uintptr_t)p->sig.altstack.ss_sp + p->sig.altstack.ss_size;
+        u64 ss_sp = (u64)(uintptr_t)p->sig.altstack.ss_sp;
+        u64 ss_end = ss_sp + p->sig.altstack.ss_size;
+
+        if (p->sig.altstack.ss_size >= sizeof(struct rt_sigframe) + 16 &&
+            ss_end >= ss_sp)
+            usp = ss_end;
     }
     usp -= sizeof(struct rt_sigframe);
     usp &= ~0xfull; /* 16-byte align */
@@ -209,7 +220,22 @@ void signal_deliver(struct x64_iframe *f)
     kf.uc.uc_mcontext.oldmask = p->sig.blocked;
     kf.uc.uc_mcontext.cr2 = 0;
     kf.uc.uc_mcontext.fpstate = (u64)(usp + __builtin_offsetof(struct rt_sigframe, uc.__fpregs_mem));
-    memcpy(kf.uc.__fpregs_mem, p->thread.fpu, sizeof(p->thread.fpu));
+    /* Snapshot the live register bank, not just the parked image: the
+     * interrupt epilogue only fxsave's thread.fpu on a scheduler
+     * handoff, so while this thread keeps running in ring 3 the image
+     * still holds its state at the last switch-in. The live registers
+     * are this thread's here (delivery runs on its syscall/IRQ frame
+     * with no handoff published); the ownership check keeps the
+     * snapshot out of any anomalous state where they are not. */
+    if (g_user_fpu_area == (u64)(uintptr_t)&p->thread.fpu[0])
+        x64_fpu_save(p->thread.fpu);
+    {
+        size_t fpu_bytes = sizeof(p->thread.fpu);
+
+        if (fpu_bytes > sizeof(kf.uc.__fpregs_mem))
+            fpu_bytes = sizeof(kf.uc.__fpregs_mem);
+        memcpy(kf.uc.__fpregs_mem, p->thread.fpu, fpu_bytes);
+    }
 
     if (copy_to_user((void *)(uintptr_t)usp, &kf, sizeof(kf)) != 0) {
         term_signal(p, K_SIGSEGV);
@@ -260,10 +286,43 @@ long signal_sys_rt_sigreturn(struct x64_iframe *f, struct process *p)
     f->rcx = kf.uc.uc_mcontext.rcx;
     f->rsp = kf.uc.uc_mcontext.rsp;
     f->rip = kf.uc.uc_mcontext.rip;
-    f->rflags = (kf.uc.uc_mcontext.eflags & 0x00000000002d7fd5ull) | 0x202;
+    /* The other half of the RFLAGS allow-mask is deliberately not
+     * enough on its own: bits 12-13 (IOPL) must never come from the
+     * frame. The return epilogue's iretq loads RFLAGS from this frame,
+     * the TSS carries no I/O bitmap (iopb >= limit), so IOPL == 3 would
+     * hand ring 3 unrestricted in/out to every port. (VM, bit 17, is
+     * already outside the allow-mask.) */
+    f->rflags = (kf.uc.uc_mcontext.eflags & 0x00000000002d7fd5ull &
+                 ~0x3000ull) | 0x202;
     f->cs = 0x1b;
     f->ss = 0x23;
-    memcpy(p->thread.fpu, kf.uc.__fpregs_mem, sizeof(p->thread.fpu));
+    /* Restore the FPU bank from the validated frame copy. MXCSR bits
+     * 16-31 are reserved and FXRSTOR #GPs if they are set; the handler
+     * (or a forged frame) controls these bytes, so clear them before
+     * the image is loaded. Bits 0-15 are all architecturally defined
+     * (exception flags, DAZ, masks, rounding, FTZ) and a genuine
+     * FXSAVE image passes through unchanged. The copy is bounded by
+     * both image sizes. */
+    {
+        u32 mxcsr;
+        size_t fpu_bytes = sizeof(kf.uc.__fpregs_mem);
+
+        memcpy(&mxcsr, &kf.uc.__fpregs_mem[X64_FPU_MXCSR_OFF],
+               sizeof(mxcsr));
+        mxcsr &= 0x0000FFFFu;
+        memcpy(&kf.uc.__fpregs_mem[X64_FPU_MXCSR_OFF], &mxcsr,
+               sizeof(mxcsr));
+        if (fpu_bytes > sizeof(p->thread.fpu))
+            fpu_bytes = sizeof(p->thread.fpu);
+        memcpy(p->thread.fpu, kf.uc.__fpregs_mem, fpu_bytes);
+    }
+    /* Loading only the memory image is not a restore: with no handoff
+     * pending the epilogue skips fxrstor on the way out, and the next
+     * switch-out fxsave would overwrite the restored image with the
+     * handler's still-live register state. Put the restored bank in
+     * the CPU now (ownership-guarded, as in delivery). */
+    if (g_user_fpu_area == (u64)(uintptr_t)&p->thread.fpu[0])
+        x64_fpu_load(p->thread.fpu);
     p->sig.blocked = kf.uc.uc_sigmask.bits[0] & ~(sig_bit(K_SIGKILL) | sig_bit(K_SIGSTOP));
     p->sig.in_handler = 0;
     return (long)f->rax;
