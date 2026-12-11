@@ -47,7 +47,7 @@ extern u64 x64_pd_kernel[512];
  * 64 tables = 128 MiB: text+rodata+data+bss of the current image (embedded
  * toolbox, nanorc, the shareware DOOM IWAD) is ~65 MiB and the boot stack
  * lives at the end of it. */
-#define X64_KMAP_PTS 64
+#define X64_KMAP_PTS 128
 extern u64 x64_pt_kernel[X64_KMAP_PTS][512];
 extern u64 x64_pdpt_direct[512];
 /* Direct-map page directories: 4 x 512 x 2 MiB covering phys 0 .. 4 GiB.

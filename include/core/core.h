@@ -47,10 +47,10 @@
  * The low 47-bit half (< 2^47) belongs to user address spaces; the kernel's
  * half (PML4 indices 256..511) is shared by value in every address space.
  */
-#define KERNEL_IMAGE_SIZE   MiB(128)        /* the early image window: X64_KMAP_PTS
+#define KERNEL_IMAGE_SIZE   MiB(256)        /* the early image window: X64_KMAP_PTS
                                              * (x86_mmu.h) = KERNEL_MAP_PTS
-                                             * (x86_entry.S) = 64 tables of 4 KiB
-                                             * pages = 128 MiB. virt_to_phys()
+                                             * (x86_entry.S) = 128 tables of 4 KiB
+                                             * pages = 256 MiB. virt_to_phys()
                                              * stops translating above this, so it
                                              * has to cover text+rodata+data+bss
                                              * of the linked image, not just the
