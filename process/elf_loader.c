@@ -10,6 +10,16 @@
 #include <core/core_printk.h>
 #include <iru_string.h>
 
+/* NEWOS profile caps for the validator. Real images carry a handful of
+ * program headers (<= 4 in-tree) and one or two PT_LOAD segments; bounding
+ * e_phnum keeps the pairwise PT_LOAD overlap audit in elf_validate()
+ * trivially O(n^2)-bounded and rejects absurd tables before any mapping
+ * work. ELF_PN_XNUM is the e_phnum escape (real count in sh_info[0]) —
+ * section headers are not parsed here, so extended-count tables are
+ * unsupported and rejected. */
+#define ELF_MAX_PHNUM 512u
+#define ELF_PN_XNUM   0xffffu
+
 /* ELF64 loader.
  *
  * Static ET_EXEC images only (no shared objects, no dynamic relocations).
@@ -45,6 +55,8 @@ int elf_validate(struct elf_image *img)
         return -1;                     /* not ELF: stay silent, common error */
     if (eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB)
         return -1;                     /* ELF but the wrong class/endianness */
+    if (eh->e_ident[6] != EV_CURRENT)
+        return -1;                     /* EI_VERSION must match e_version */
     if (eh->e_version != EV_CURRENT)
         return -1;
     if (eh->e_machine != EM_X86_64)
@@ -57,9 +69,11 @@ int elf_validate(struct elf_image *img)
                        : "unsupported ELF object type - static ET_EXEC only");
         return -1;
     }
-    if (eh->e_phentsize != sizeof(struct elf64_phdr) || eh->e_phnum == 0)
+    if (eh->e_phentsize != sizeof(struct elf64_phdr) || eh->e_phnum == 0 ||
+        eh->e_phnum == ELF_PN_XNUM || eh->e_phnum > ELF_MAX_PHNUM ||
+        eh->e_ehsize < sizeof(struct elf64_ehdr))
         return -1;
-    if (eh->e_phoff == 0 || eh->e_phoff > img->size)
+    if (eh->e_phoff < sizeof(struct elf64_ehdr) || eh->e_phoff > img->size)
         return -1;
     {
         u64 phdr_bytes = (u64)eh->e_phnum * (u64)eh->e_phentsize;
@@ -68,13 +82,21 @@ int elf_validate(struct elf_image *img)
         if (phdr_bytes > img->size - eh->e_phoff)
             return -1;
     }
+    /* Section headers (e_shoff/e_shnum/e_shstrndx) are never parsed by this
+     * loader or its in-tree callers, so their bounds are never dereferenced
+     * here; ELF_PN_XNUM above is the one place they would have mattered. */
 
     /* Program-header audit before anything is mapped: PT_INTERP means the
      * image wants a dynamic loader NEWOS does not have (hard reject, we
      * would only crash later inside the process); PT_TLS can be serviced by
      * the program itself (static musl uses SYS_ARCH_PRCTL), so it loads
-     * with a visible warning instead of silent magic. */
+     * with a visible warning instead of silent magic. PT_LOAD segments get
+     * the full bounds audit here (elf_map_segment re-checks defensively):
+     * every range test is subtraction-based, so attacker-controlled
+     * p_offset/p_filesz/p_vaddr/p_memsz cannot wrap past the checks. */
     int has_interp = 0, has_tls = 0;
+    unsigned nloads = 0;
+    int entry_in_exec = 0;
     for (unsigned i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = (const struct elf64_phdr *)
             (img->data + eh->e_phoff + (size_t)i * eh->e_phentsize);
@@ -83,6 +105,34 @@ int elf_validate(struct elf_image *img)
         } else if (ph->p_type == PT_TLS) {
             has_tls = 1;
         }
+        if (ph->p_type != PT_LOAD)
+            continue;
+        nloads++;
+        if (ph->p_memsz == 0 || ph->p_filesz > ph->p_memsz) {
+            pr_warn("proc: ELF64 seg %u memsz=%llx filesz=%llx inconsistent\n",
+                    i, (unsigned long long)ph->p_memsz,
+                    (unsigned long long)ph->p_filesz);
+            return -1;
+        }
+        if (ph->p_vaddr < (u64)USER_SPACE_BASE ||
+            ph->p_vaddr >= (u64)USER_SPACE_END ||
+            ph->p_memsz > (u64)USER_SPACE_END - ph->p_vaddr) {
+            pr_warn("proc: ELF64 seg %u vaddr/memsz %llx/%llx out of user range\n",
+                    i, (unsigned long long)ph->p_vaddr,
+                    (unsigned long long)ph->p_memsz);
+            return -1;
+        }
+        if (ph->p_offset > img->size ||
+            ph->p_filesz > img->size - ph->p_offset) {
+            pr_warn("proc: ELF64 seg %u file range %llx+%llx exceeds image %lu\n",
+                    i, (unsigned long long)ph->p_offset,
+                    (unsigned long long)ph->p_filesz,
+                    (unsigned long)img->size);
+            return -1;
+        }
+        if ((ph->p_flags & PF_X) && eh->e_entry >= ph->p_vaddr &&
+            eh->e_entry - ph->p_vaddr < ph->p_memsz)
+            entry_in_exec = 1;
     }
     /* PT_INTERP/PT_TLS detection uses only the stable ELF PT_* numbering,
      * no format assumptions beyond the phdr contract checked above. */
@@ -94,6 +144,44 @@ int elf_validate(struct elf_image *img)
     if (has_tls)
         pr_debug("proc: ELF64 has PT_TLS - loader ignores it, the program "
                  "must set its own FS base via SYS_ARCH_PRCTL\n");
+    if (nloads == 0) {
+        pr_warn("proc: ELF64 has no PT_LOAD segments\n");
+        return -1;
+    }
+    if (!entry_in_exec) {
+        pr_warn("proc: ELF64 entry %llx not in any executable PT_LOAD\n",
+                (unsigned long long)eh->e_entry);
+        return -1;
+    }
+
+    /* Reject overlapping PT_LOAD byte ranges: load order must not decide
+     * which contents/flags win for a page. (Page-granularity sharing of
+     * disjoint ranges already fails in vmm_map_pages; the NEWOS link
+     * profile emits page-separated segments.) e_phnum is capped above, so
+     * this pairwise audit is trivial; ranges are overflow-free because
+     * the loop above forced vaddr+memsz <= USER_SPACE_END. */
+    for (unsigned i = 0; i < eh->e_phnum; i++) {
+        const struct elf64_phdr *a = (const struct elf64_phdr *)
+            (img->data + eh->e_phoff + (size_t)i * eh->e_phentsize);
+        if (a->p_type != PT_LOAD)
+            continue;
+        u64 a_end = a->p_vaddr + a->p_memsz;
+        for (unsigned j = i + 1; j < eh->e_phnum; j++) {
+            const struct elf64_phdr *b = (const struct elf64_phdr *)
+                (img->data + eh->e_phoff + (size_t)j * eh->e_phentsize);
+            if (b->p_type != PT_LOAD)
+                continue;
+            u64 b_end = b->p_vaddr + b->p_memsz;
+            if (a->p_vaddr < b_end && b->p_vaddr < a_end) {
+                pr_warn("proc: ELF64 overlapping PT_LOAD [%llx,%llx) and [%llx,%llx)\n",
+                        (unsigned long long)a->p_vaddr,
+                        (unsigned long long)a_end,
+                        (unsigned long long)b->p_vaddr,
+                        (unsigned long long)b_end);
+                return -1;
+            }
+        }
+    }
 
     img->entry = eh->e_entry;
     img->load_start = ~0ull;
@@ -120,7 +208,16 @@ static int elf_map_segment(struct elf_image *img,
     uintptr_t p_filesz = ph->p_filesz;
     uintptr_t p_memsz = ph->p_memsz;
 
-    if (p_filesz > p_memsz || p_memsz > (uintptr_t)USER_SPACE_END)
+    if (p_memsz == 0 || p_filesz > p_memsz)
+        return -1;
+    /* Overflow-safe virtual range: p_vaddr/p_memsz are attacker-controlled
+     * (ELF from VFS). Forcing [p_vaddr, p_vaddr+p_memsz) inside the user
+     * half before any addition makes ALIGN_UP below wrap-free
+     * (vend <= USER_SPACE_END, which is page-aligned) and keeps the
+     * p_vaddr+p_filesz bound in the memcpy loop sound the same way. */
+    if (p_vaddr < (uintptr_t)USER_SPACE_BASE ||
+        p_vaddr >= (uintptr_t)USER_SPACE_END ||
+        p_memsz > (uintptr_t)USER_SPACE_END - p_vaddr)
         return -1;
     /* Overflow-safe bounds check: p_offset/p_filesz are attacker-controlled
      * (ELF from VFS). p_offset+p_filesz could wrap to a small value and
@@ -129,7 +226,7 @@ static int elf_map_segment(struct elf_image *img,
         return -1;
     uintptr_t vstart = ALIGN_DOWN(p_vaddr, PAGE_SIZE);
     uintptr_t vend = ALIGN_UP(p_vaddr + p_memsz, PAGE_SIZE);
-    if (vend < p_vaddr)                 /* overflow */
+    if (vend < p_vaddr)                 /* overflow (now unreachable) */
         return -1;
     if (vstart < (uintptr_t)USER_SPACE_BASE || vend > (uintptr_t)USER_SPACE_END)
         return -1;
@@ -171,6 +268,13 @@ static int elf_map_segment(struct elf_image *img,
 
 int elf_load_segments(struct elf_image *img, struct vmm_address_space *as)
 {
+    if (!img || !img->data || !as)
+        return -1;
+    /* Self-defending: never trust that the caller ran elf_validate() —
+     * the phdr walk below dereferences e_phoff/e_phnum directly. */
+    if (elf_validate(img) != 0)
+        return -1;
+
     const struct elf64_ehdr *eh = (const struct elf64_ehdr *)img->data;
 
     for (u16 i = 0; i < eh->e_phnum; i++) {
@@ -186,7 +290,10 @@ int elf_load_segments(struct elf_image *img, struct vmm_address_space *as)
 
 int elf_entry_valid(struct elf_image *img, struct vmm_address_space *as)
 {
-    if (img->entry >= (uintptr_t)USER_SPACE_END)
+    if (!img || !as)
+        return -1;
+    if (img->entry < (uintptr_t)USER_SPACE_BASE ||
+        img->entry >= (uintptr_t)USER_SPACE_END)
         return -1;
 
     u32 flags = 0;
