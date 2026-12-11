@@ -142,6 +142,165 @@ void net_sock_reset_all(void)
     g_ephemeral = 49152;
 }
 
+/* --- /proc/net snapshot rendering --------------------------------------- */
+
+/* Bounded text sink for net_sock_render(): len counts every character
+ * offered (including past the end), but only the first size-1 are
+ * stored, so the result is always NUL-terminated and truncation is
+ * reported honestly (bytes actually written) rather than overflowing
+ * like a length-only snprintf return would tempt a caller to do. */
+struct sock_out {
+    char *buf;
+    size_t size;
+    size_t len;
+};
+
+static void sock_out_ch(struct sock_out *o, char c)
+{
+    if (o->len + 1 < o->size)
+        o->buf[o->len] = c;
+    o->len++;
+}
+
+static void sock_out_str(struct sock_out *o, const char *s)
+{
+    while (*s)
+        sock_out_ch(o, *s++);
+}
+
+/* Exactly width uppercase hex digits, zero padded (the "%0widthX" the
+ * Linux /proc/net format uses for addresses, ports and states). */
+static void sock_out_hex(struct sock_out *o, u32 value, int width)
+{
+    static const char hex[] = "0123456789ABCDEF";
+
+    for (int shift = (width - 1) * 4; shift >= 0; shift -= 4)
+        sock_out_ch(o, hex[(value >> shift) & 0xFu]);
+}
+
+/* Decimal, space-padded to width (width 0 = no padding). */
+static void sock_out_dec(struct sock_out *o, u32 value, int width)
+{
+    char digits[10];
+    int n = 0;
+
+    do {
+        digits[n++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    for (int pad = width - n; pad > 0; pad--)
+        sock_out_ch(o, ' ');
+    while (n > 0)
+        sock_out_ch(o, digits[--n]);
+}
+
+/* Linux prints IPv4 addresses as the little-endian word: 10.0.2.15
+ * (stored host-order 0x0A00020F) appears as "0F02000A". */
+static u32 net_ip_le_word(u32 ip)
+{
+    return ((ip & 0xffu) << 24) | ((ip & 0xff00u) << 8) |
+           ((ip >> 8) & 0xff00u) | ((ip >> 24) & 0xffu);
+}
+
+/* Internal tcp_state -> Linux /proc/net/tcp state code. Linux codes
+ * with no internal equivalent (SYN_RECV=03, LISTEN=0A, CLOSING=0B) are
+ * never produced: this stack has no listener, and its CLOSED slot
+ * maps to Linux CLOSE=07 like its UDP sockets. */
+static u32 net_tcp_linux_state(int state)
+{
+    switch (state) {
+    case NET_TCP_ESTABLISHED: return 0x01u;
+    case NET_TCP_SYN_SENT:    return 0x02u;
+    case NET_TCP_FIN_WAIT_1:  return 0x04u;
+    case NET_TCP_FIN_WAIT_2:  return 0x05u;
+    case NET_TCP_TIME_WAIT:   return 0x06u;
+    case NET_TCP_CLOSE_WAIT:  return 0x08u;
+    case NET_TCP_LAST_ACK:    return 0x09u;
+    case NET_TCP_CLOSED:
+    default:                  return 0x07u;
+    }
+}
+
+int net_sock_render(char *buf, size_t size, int udp)
+{
+    struct sock_out o;
+    u32 sl = 0;
+
+    if (!buf || size == 0)
+        return -1;
+    o.buf = buf;
+    o.size = size;
+    o.len = 0;
+
+    /* Header lines byte-identical to the procfs stubs for these files. */
+    if (!udp)
+        sock_out_str(&o, "  sl  local_address rem_address   st tx_queue "
+                         "rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
+    else
+        sock_out_str(&o, "  sl  local_address rem_address   st tx_queue "
+                         "rx_queue tr tm->when retrnsmt   uid  timeout inode "
+                         "ref pointer drops\n");
+
+    for (int i = 0; i < NET_SOCK_MAX; i++) {
+        struct net_socket *s = &g_socks[i];
+        u32 lip, st, txq = 0, rxq = 0;
+
+        if (!s->used)
+            continue;
+        if (udp ? (s->type != NET_SOCK_UDP) : (s->type != NET_SOCK_TCP))
+            continue;
+
+        /* No per-socket local address exists (bind takes a port only);
+         * the stack has the one host address. An unbound socket
+         * (lport 0) renders 00000000:0000, as Linux does. */
+        lip = s->lport ? net_ip_local() : 0;
+        if (udp) {
+            st = 0x07u;                 /* Linux: every UDP socket is 07 */
+            rxq = s->udp_ready ? s->udp_len : 0;
+        } else {
+            st = net_tcp_linux_state(s->tcp_state);
+            txq = s->snd_nxt >= s->snd_una ? s->snd_nxt - s->snd_una : 0;
+            rxq = s->rx_len;
+        }
+
+        /* "%4d: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 00000000
+         *  %5u %8u %u" -- sl is the per-file row counter, uid is 0 and
+         * inode is handle+1000, as there is no socket inode table to
+         * take a number from (and slot 0 must not read as "no inode"). */
+        sock_out_dec(&o, sl++, 4);
+        sock_out_str(&o, ": ");
+        sock_out_hex(&o, net_ip_le_word(lip), 8);
+        sock_out_ch(&o, ':');
+        sock_out_hex(&o, s->lport, 4);
+        sock_out_ch(&o, ' ');
+        sock_out_hex(&o, net_ip_le_word(s->rip), 8);
+        sock_out_ch(&o, ':');
+        sock_out_hex(&o, s->rport, 4);
+        sock_out_ch(&o, ' ');
+        sock_out_hex(&o, st, 2);
+        sock_out_ch(&o, ' ');
+        sock_out_hex(&o, txq, 8);
+        sock_out_ch(&o, ':');
+        sock_out_hex(&o, rxq, 8);
+        sock_out_str(&o, " 00:00000000 00000000");
+        sock_out_ch(&o, ' ');
+        sock_out_dec(&o, 0, 5);         /* uid */
+        sock_out_ch(&o, ' ');
+        sock_out_dec(&o, 0, 8);         /* timeout */
+        sock_out_ch(&o, ' ');
+        sock_out_dec(&o, (u32)i + 1000u, 0);    /* inode = handle + 1000 */
+        if (udp)
+            sock_out_str(&o, " 1 00000000 0");   /* ref pointer drops */
+        sock_out_ch(&o, '\n');
+    }
+
+    if (o.len < size)
+        buf[o.len] = '\0';
+    else
+        buf[size - 1] = '\0';
+    return (int)(o.len < size ? o.len : size - 1);
+}
+
 /* --- public handle API -------------------------------------------------- */
 
 int net_sock_open(int type, int owner)

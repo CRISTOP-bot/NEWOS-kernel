@@ -90,6 +90,19 @@ int net_sock_recv(int handle, int owner, void *buf, u32 len,
                   u32 timeout_ms);
 int net_sock_close(int handle, int owner);
 
+/* Snapshot the socket table in Linux /proc/net/tcp (udp == 0) or
+ * /proc/net/udp (udp != 0) text format: the usual header line plus one
+ * line per used socket of the requested type. Local/remote addresses
+ * are "%08X:%04X" with the IPv4 word byte-swapped (little-endian, as
+ * Linux prints it) and the port as the plain hex of its host value;
+ * TCP state codes are Linux's (ESTABLISHED=01, SYN_SENT=02, ...), UDP
+ * sockets report 07. uid is 0 and inode is handle+1000 (slot index
+ * plus 1000). Renders into buf size bytes, always
+ * NUL-terminating when size > 0 and truncating at size-1 like the
+ * kernel formatter; returns the number of bytes written excluding the
+ * NUL, or -1 on a bad buffer/size. For procfs wiring. */
+int net_sock_render(char *buf, size_t size, int udp);
+
 /* DHCP: DISCOVER/OFFER/REQUEST/ACK on the active NIC, then apply the
  * lease. Returns 0 when the interface is configured. */
 int net_dhcp_config(u32 timeout_ms);
