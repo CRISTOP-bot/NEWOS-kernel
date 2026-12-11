@@ -105,6 +105,8 @@
 #define SYS_TGKILL 234
 #define SYS_OPENAT 257
 #define SYS_NEWFSTATAT 262
+#define SYS_UNLINKAT 263
+#define SYS_RENAMEAT 264
 #define SYS_READLINKAT 267
 #define SYS_PSELECT6 270
 #define SYS_GETRANDOM 318
@@ -222,6 +224,11 @@ typedef signed long long   nsh_s64;
 #define NSH_F_GETOWN        9
 #define NSH_F_SETOWN        6
 #define NSH_FD_CLOEXEC      1
+
+/* SYS_UNLINKAT flags (Linux values). */
+#define NSH_AT_EMPTY_PATH   0x1000
+#define NSH_AT_REMOVEDIR    0x200
+#define NSH_AT_FDCWD        (-100)
 
 /* ---- mmap -------------------------------------------------------------- */
 #define NSH_PROT_NONE  0

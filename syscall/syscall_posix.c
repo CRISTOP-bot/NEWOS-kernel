@@ -860,6 +860,165 @@ static long posix_chmod(struct x64_iframe *f, struct process *p, int by_fd)
     return 0;
 }
 
+/* ---- unlinkat / renameat -------------------------------------------------- */
+
+/* Resolve one *at() path to an absolute VFS path, returning a negative
+ * errno on failure. Absolute paths ignore dirfd (Linux semantics).
+ * Relative paths with AT_FDCWD resolve against the caller's cwd via
+ * posix_abs. A numeric dirfd is validated (EBADF when not an open fd,
+ * ENOTDIR when it is not a directory) but, NEWOS having no per-dirfd
+ * relative resolution beyond cwd, the path still resolves under cwd:
+ * the directory fd is only a validity check, not a search root. That
+ * is the documented limitation vs Linux -- musl unlink()/rename() and
+ * the busybox rm/mv fast paths pass AT_FDCWD, so they are unaffected;
+ * a caller passing a real dirfd with a basename that exists only
+ * below that directory gets ENOENT (or acts on a same-named cwd
+ * entry) instead of the dirfd-relative entry. */
+static int posix_at_abs(struct process *p, int dirfd, const char *path,
+                        char *abs)
+{
+    if (!path || !*path)
+        return -2; /* ENOENT: empty path (AT_EMPTY_PATH unsupported) */
+    if (path[0] != '/') {
+        if (dirfd == NSH_AT_FDCWD) {
+            /* cwd-relative, resolved below */
+        } else if (dirfd < 0) {
+            return -9; /* EBADF */
+        } else {
+            struct vfs_file *df = posix_file(p, dirfd);
+
+            if (!df || !df->inode)
+                return -9; /* EBADF */
+            if (!(df->inode->mode & VFS_MODE_DIR))
+                return -20; /* ENOTDIR */
+            /* Valid directory fd: fall through to cwd resolution. */
+        }
+    }
+    return posix_abs(p, path, abs) == 0 ? 0 : -2; /* ENOENT */
+}
+
+static int posix_trailing_slash(const char *path)
+{
+    size_t n = strlen(path);
+
+    return n > 1 && path[n - 1] == '/';
+}
+
+static long posix_unlinkat(struct process *p, int dirfd, u64 upath, u64 flags)
+{
+    static char path[512];
+    static char abs[512];
+    struct vfs_inode *in;
+    int is_dir, rc;
+
+    if (posix_user_string(path, (const void *)(uintptr_t)upath,
+                          sizeof(path)) != 0)
+        return -14; /* EFAULT */
+    if (flags & ~(u64)(NSH_AT_REMOVEDIR | NSH_AT_EMPTY_PATH))
+        return -22; /* EINVAL: unknown flags */
+    rc = posix_at_abs(p, dirfd, path, abs);
+    if (rc != 0)
+        return rc;
+    in = vfs_lookup(abs);
+    if (!in)
+        return -2; /* ENOENT */
+    is_dir = (in->mode & VFS_MODE_TYPE_MASK) == VFS_MODE_DIR;
+    if (flags & NSH_AT_REMOVEDIR) {
+        /* vfs_unlink removes an empty directory (there is no vfs_rmdir). */
+        if (!is_dir)
+            return -20; /* ENOTDIR */
+        if (!list_is_empty(&in->children))
+            return -39; /* ENOTEMPTY */
+    } else {
+        if (is_dir)
+            return -21; /* EISDIR */
+        if (posix_trailing_slash(path))
+            return -20; /* ENOTDIR */
+    }
+    if (vfs_unlink(abs) != 0)
+        return -13; /* EACCES: refused by a synthetic/read-only tree */
+    return 0;
+}
+
+static long posix_renameat(struct process *p, int olddirfd, u64 uold,
+                           int newdirfd, u64 unew)
+{
+    static char opath[512], npath[512];
+    static char oabs[512], nabs[512];
+    static char pbuf[512];
+    struct vfs_inode *src, *dst;
+    const char *base;
+    size_t olen;
+    int src_dir, dst_dir = 0, rc;
+
+    if (posix_user_string(opath, (const void *)(uintptr_t)uold,
+                          sizeof(opath)) != 0)
+        return -14; /* EFAULT */
+    if (posix_user_string(npath, (const void *)(uintptr_t)unew,
+                          sizeof(npath)) != 0)
+        return -14; /* EFAULT */
+    rc = posix_at_abs(p, olddirfd, opath, oabs);
+    if (rc != 0)
+        return rc;
+    rc = posix_at_abs(p, newdirfd, npath, nabs);
+    if (rc != 0)
+        return rc;
+
+    src = vfs_lookup(oabs);
+    if (!src)
+        return -2; /* ENOENT */
+    src_dir = (src->mode & VFS_MODE_TYPE_MASK) == VFS_MODE_DIR;
+    if (!src_dir && posix_trailing_slash(opath))
+        return -20; /* ENOTDIR */
+
+    dst = vfs_lookup(nabs);
+    if (dst)
+        dst_dir = (dst->mode & VFS_MODE_TYPE_MASK) == VFS_MODE_DIR;
+    if (dst && src_dir && !dst_dir)
+        return -20; /* ENOTDIR: directory onto non-directory */
+    if (dst && !src_dir && dst_dir)
+        return -21; /* EISDIR: non-directory onto directory */
+    if (!src_dir && posix_trailing_slash(npath))
+        return -20; /* ENOTDIR: trailing slash forces a directory */
+    if (dst == src)
+        return 0; /* rename onto itself is a no-op */
+    if (dst && dst_dir && !list_is_empty(&dst->children))
+        return -39; /* ENOTEMPTY */
+
+    if (src_dir) {
+        olen = strlen(oabs);
+        while (olen > 1 && oabs[olen - 1] == '/')
+            olen--;
+        if ((olen == 1 && nabs[1] != '\0') ||
+            (strncmp(nabs, oabs, olen) == 0 && nabs[olen] == '/'))
+            return -22; /* EINVAL: move a directory into its own subtree */
+    }
+
+    /* The destination parent must exist and be a directory. */
+    base = strrchr(nabs, '/');
+    if (base && base != nabs) {
+        size_t plen = (size_t)(base - nabs);
+        struct vfs_inode *par;
+
+        memcpy(pbuf, nabs, plen);
+        pbuf[plen] = '\0';
+        par = vfs_lookup(pbuf);
+        if (!par)
+            return -2; /* ENOENT */
+        if (!(par->mode & VFS_MODE_DIR))
+            return -20; /* ENOTDIR */
+    }
+    base = base ? base + 1 : nabs;
+    if (strlen(base) >= sizeof(src->name))
+        return -36; /* ENAMETOOLONG */
+
+    if (vfs_rename(oabs, nabs) != 0)
+        return -18; /* EXDEV: vfs_rename is limited to the in-memory
+                     * tree; EXDEV lets callers (busybox mv) fall back
+                     * to copy + unlink across trees */
+    return 0;
+}
+
 /* ---- readiness: poll(2) / select(2) / pselect6(2) ------------------------ */
 
 #define POSIX_WAIT_MAX_FDS 64
@@ -1312,6 +1471,9 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_CHOWN:
     case SYS_FCHOWN:    return 0;     /* single-user model */
     case SYS_READLINK:  return -22;   /* -EINVAL: the VFS has no symlinks */
+    case SYS_UNLINKAT:  return posix_unlinkat(p, (int)f->rdi, f->rsi, f->rdx);
+    case SYS_RENAMEAT:  return posix_renameat(p, (int)f->rdi, f->rsi,
+                                              (int)f->rdx, f->r10);
 
     /* Identity / process groups. */
     case SYS_GETUID:
