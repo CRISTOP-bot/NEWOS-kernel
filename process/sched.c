@@ -84,6 +84,33 @@ struct process *sched_zombie_find(pid_t pid)
     return NULL;
 }
 
+struct process *sched_zombie_find_child(pid_t ppid, pid_t pid)
+{
+    struct process *found = NULL;
+    cpu_cli();
+    for (int i = 0; i < s_zombie_count && !found; i++) {
+        if (s_zombie[i]->ppid == ppid &&
+            (pid == (pid_t)-1 || s_zombie[i]->pid == pid))
+            found = s_zombie[i];
+    }
+    cpu_sti();
+    return found;
+}
+
+int sched_has_child(pid_t ppid, pid_t pid)
+{
+    int found = 0;
+    cpu_cli();
+    for (int i = 0; i < s_run_count && !found; i++)
+        found = s_run[i]->ppid == ppid &&
+                (pid == (pid_t)-1 || s_run[i]->pid == pid);
+    for (int i = 0; i < s_zombie_count && !found; i++)
+        found = s_zombie[i]->ppid == ppid &&
+                (pid == (pid_t)-1 || s_zombie[i]->pid == pid);
+    cpu_sti();
+    return found;
+}
+
 void sched_zombie_reclaim(struct process *z)
 {
     cpu_cli();
