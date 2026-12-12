@@ -425,8 +425,13 @@ long syscall_dispatch(struct x64_iframe *f)
             break;
 
         struct vfs_file *file = vfs_open(abs, flags);
-        if (!file)
+        if (!file) {
+            /* -ENOENT for a plain lookup miss (see SYS_OPENAT): the
+             * generic -1 reads as EPERM to Linux binaries. */
+            if (!(lflags & NSH_O_CREAT))
+                ret = -2;
             break;
+        }
         file->uflags = (u32)lflags;
         if ((lflags & NSH_O_TRUNC) && file->inode && file->inode->ops &&
             file->inode->ops->truncate)
@@ -679,20 +684,29 @@ long syscall_dispatch(struct x64_iframe *f)
     }
 
     case SYS_WAITPID: {
+        /* Linux wait4: rdi = pid (>0 one child, -1 any child),
+         * rsi = int *status (0 = legacy bare-exit-code return),
+         * rdx = options (WNOHANG=1; WUNTRACED/WCONTINUED have no
+         * stopped state to report and are ignored).  Process-group
+         * waits (pid 0 / pid < -1) are not implemented: no pgrp table. */
         if (!p)
             break;
-        pid_t want = (pid_t)f->rdi;
+        /* pid_t is unsigned in-kernel; decode the signed wait4 pid
+         * first so -1 (any child) is not a huge pid. */
+        s64 want_signed = (s64)f->rdi;
+        pid_t want = (pid_t)want_signed;
+        int options = (int)f->rdx;
+        if (want_signed == 0 || want_signed < -1) {
+            ret = -22;              /* -EINVAL */
+            break;
+        }
 
         while (1) {
             /* waitpid is a parent operation. A process must not be able to
              * collect another process's zombie merely by guessing its PID.
-             * Spawn sets ppid before making the child runnable; reject unknown,
-             * reaped, and non-child PIDs before examining the zombie queue. */
-            struct process *target = sched_find_process(want);
-            if (!target || target->ppid != p->pid)
-                break;
-
-            struct process *z = sched_zombie_find(want);
+             * Spawn sets ppid before making the child runnable, so the
+             * child scans below are the whole authorization check. */
+            struct process *z = sched_zombie_find_child(p->pid, want);
             if (z) {
                 int code = z->exit_code;
                 pid_t zpid = z->pid;
@@ -714,15 +728,24 @@ long syscall_dispatch(struct x64_iframe *f)
                 }
                 break;
             }
-            /* Unknown or already-reaped pid: fail instead of hanging
-             * forever (previously a nonexistent pid wedged the shell). */
-            if (!sched_find_process(want))
+            /* No matching child at all: -ECHILD instead of hanging
+             * forever (previously a nonexistent pid wedged the shell).
+             * Linux-compat callers (bash wait_for/reap) loop on this. */
+            if (!sched_has_child(p->pid, want)) {
+                ret = -10;              /* -ECHILD */
                 break;
+            }
+            if (options & 1) {          /* WNOHANG: child still running */
+                ret = 0;
+                break;
+            }
             /* Ctrl+C while waiting kills the child (128+9), then we keep
              * waiting until it lands as a zombie so the caller sees the
              * signal exit code. The byte is consumed here so the shell's
-             * next read_line does not also receive it. */
-            if (core_console_rx_peek() == 0x03) {
+             * next read_line does not also receive it.  Only for a
+             * specific pid: with want=-1 there is no single foreground
+             * child to kill. */
+            if (want_signed > 0 && core_console_rx_peek() == 0x03) {
                 (void)core_console_rx_pop();
                 proc_kill(want, p);
                 continue;

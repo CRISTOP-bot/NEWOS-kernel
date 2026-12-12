@@ -1475,11 +1475,44 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_RENAMEAT:  return posix_renameat(p, (int)f->rdi, f->rsi,
                                               (int)f->rdx, f->r10);
 
-    /* Identity / process groups. */
+    /* Identity / process groups.  Single-user model: everyone is
+     * root (uid/gid 0), so the setters are no-op successes and the
+     * resuid/resgid triples are all zero.  getresuid matters in
+     * practice: bash leaves current_user.uid at -1 when it fails and
+     * then getpwuid(-1) misses, losing HOME/USER. */
     case SYS_GETUID:
     case SYS_GETGID:
     case SYS_GETEUID:
     case SYS_GETEGID:   return 0;
+    case SYS_SETUID:
+    case SYS_SETGID:
+    case SYS_SETRESUID:
+    case SYS_SETRESGID:
+    case SYS_SETGROUPS: return 0;
+    case SYS_GETRESUID:
+    case SYS_GETRESGID: {
+        u32 zero = 0;
+        if ((f->rdi && copy_to_user((void *)(uintptr_t)f->rdi, &zero,
+                                     sizeof(zero)) != 0) ||
+            (f->rsi && copy_to_user((void *)(uintptr_t)f->rsi, &zero,
+                                     sizeof(zero)) != 0) ||
+            (f->rdx && copy_to_user((void *)(uintptr_t)f->rdx, &zero,
+                                     sizeof(zero)) != 0))
+            return -14;                 /* -EFAULT */
+        return 0;
+    }
+    case SYS_GETGROUPS: {
+        /* One supplementary group: gid 0. */
+        if ((int)f->rdi == 0)
+            return 1;
+        if ((int)f->rdi < 1 || !f->rsi)
+            return -22;                 /* -EINVAL */
+        u32 zero = 0;
+        if (copy_to_user((void *)(uintptr_t)f->rsi, &zero,
+                         sizeof(zero)) != 0)
+            return -14;                 /* -EFAULT */
+        return 1;
+    }
     case SYS_GETPPID:   return posix_getppid(p);
     case SYS_GETPGRP:   return p ? (long)p->pid : SYSCALL_RET_ERROR;
     case SYS_SETSID:    return p ? (long)p->pid : SYSCALL_RET_ERROR;
@@ -1574,6 +1607,13 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
         return SYSCALL_RET_ERROR;
     case SYS_GETSOCKNAME:
     case SYS_GETPEERNAME: {
+        int fd = (int)f->rdi;
+        /* A plain file/console fd is not a socket.  Returning success
+         * here made bash's isnetconn() believe stdin was an sshd
+         * connection and source ~/.bashrc for every -c command. */
+        if (!(fd >= 100 && fd < 108) &&
+            !(p && fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock))
+            return -88;                 /* -ENOTSOCK */
         /* return a zeroed sockaddr_in */
         struct { u16 fam; u16 port; u32 addr; u8 zero[8]; } sa;
         memset(&sa, 0, sizeof(sa));
@@ -1588,8 +1628,13 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
     case SYS_SOCKETPAIR:
         return SYSCALL_RET_ERROR;
     case SYS_SETSOCKOPT:
-    case SYS_GETSOCKOPT:
+    case SYS_GETSOCKOPT: {
+        int fd = (int)f->rdi;
+        if (!(fd >= 100 && fd < 108) &&
+            !(p && fd >= 0 && fd < PROCESS_MAX_FDS && p->fds[fd].sock))
+            return -88;                 /* -ENOTSOCK */
         return 0;
+    }
 
     /* ---- glibc/static-linux compatibility gaps ----------------------- */
 
@@ -1674,7 +1719,10 @@ long syscall_posix(struct x64_iframe *f, u64 nr)
             return SYSCALL_RET_ERROR;
         struct vfs_file *file = vfs_open(use, flags);
         if (!file)
-            return SYSCALL_RET_ERROR;
+            /* ENOENT, not the generic -1/EPERM: callers like bash's
+             * startup-file probe report any other errno to the user
+             * ("~/.bashrc: Operation not permitted" on every boot). */
+            return (lflags & NSH_O_CREAT) ? SYSCALL_RET_ERROR : -2;
         file->uflags = (u32)lflags;
         if ((lflags & NSH_O_TRUNC) && file->inode && file->inode->ops &&
             file->inode->ops->truncate)
