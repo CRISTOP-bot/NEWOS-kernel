@@ -322,7 +322,8 @@ static int ktest2_syscall(void)
     f.rax = SYS_WAITPID;
     f.rdi = (u64)child_pid;
     f.rsi = va;
-    if (syscall_dispatch(&f) != SYSCALL_RET_ERROR ||
+    f.rdx = 0;                  /* options: blocking */
+    if (syscall_dispatch(&f) != -10 ||   /* -ECHILD: not our child */
         sched_zombie_find(child_pid) != child)
         goto fail_back;
     sched_zombie_reclaim(child);
@@ -353,6 +354,36 @@ static int ktest2_syscall(void)
     }
     if (sched_zombie_find(child_pid) != NULL)
         goto fail_back;
+
+    /* wait4(-1) reaps any child; WNOHANG on a live child returns 0. */
+    child = process_create_from_vfs("/bin/hello", "wait-child");
+    if (!child)
+        goto fail_back;
+    child_pid = child->pid;
+    child->ppid = p->pid;
+    sched_add_process(child);
+    f.rax = SYS_WAITPID;
+    f.rdi = (u64)-1;
+    f.rsi = va;
+    f.rdx = 1;                  /* WNOHANG */
+    if (syscall_dispatch(&f) != 0)
+        goto fail_back;
+    child->exit_code = 7;
+    child->state = PROCESS_STATE_EXITED;
+    sched_remove_runnable(child);
+    if (sched_zombify(child) != 0) {
+        process_free(child);
+        goto fail_back;
+    }
+    f.rdx = 0;
+    if (syscall_dispatch(&f) != (long)child_pid)
+        goto fail_back;
+    {
+        int status = 0;
+        if (copy_from_user(&status, (const void *)va, sizeof(status)) != 0 ||
+            status != (7 << 8))
+            goto fail_back;
+    }
 
     if (vmm_switch_to(vmm_kernel_space()) != 0)
         goto fail;
@@ -630,13 +661,14 @@ static int ktest2_open_close(void)
     if (syscall_dispatch(&f) != 0)
         goto fail_back;
 
-    /* Error cases: missing file without O_CREATE, bogus flags. */
+    /* Error cases: missing file without O_CREATE (-ENOENT, so Linux
+     * binaries do not report EPERM), bogus flags. */
     memcpy(up, "/no/such/file", 14);
     memset(&f, 0, sizeof(f));
     f.rax = SYS_OPEN;
     f.rdi = va;
     f.rsi = NSH_O_RDONLY;
-    if (syscall_dispatch(&f) != SYSCALL_RET_ERROR)
+    if (syscall_dispatch(&f) != -2)
         goto fail_back;
     memcpy(up, "/etc/version", 13);
     memset(&f, 0, sizeof(f));
