@@ -33,6 +33,10 @@ void sched_add_process(struct process *p);
 int sched_zombify(struct process *p);
 struct process *sched_zombie_find(pid_t pid);
 void sched_zombie_reclaim(struct process *z);
+/* wait4 support: find a zombie child of PPID (PID -1 = any child), and
+ * whether PPID has any (runnable or zombie) child matching PID. */
+struct process *sched_zombie_find_child(pid_t ppid, pid_t pid);
+int sched_has_child(pid_t ppid, pid_t pid);
 
 /* Timer-tick preemption hook (runs inside an ISR, interrupts disabled).
  * Saves the interrupted frame into the current process and, if another
