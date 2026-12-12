@@ -95,6 +95,7 @@ DECL_BIN(figlet)
 DECL_BIN(patch)
 DECL_BIN(bzip2)
 DECL_BIN(mksh)
+DECL_BIN(bash)
 DECL_BIN(sed)
 DECL_BIN(lz4)
 DECL_BIN(mawk)
@@ -207,6 +208,7 @@ static const struct {
     BIN(patch)
     BIN(bzip2)
     BIN(mksh)
+    BIN(bash)
     BIN(sed)
     BIN(lz4)
     BIN(mawk)
@@ -448,7 +450,7 @@ void initramfs_init(void)
         "root:x:0:\n"
         "users:x:100:\n"
         "user:x:1000:user\n";
-    static const char shells[] = "/bin/sh\n";
+    static const char shells[] = "/bin/sh\n/bin/bash\n";
     static const char issue[] = "NEWOS " NEWOS_VERSION " \\n \\m (x86_64)\n\n";
     static const char profile[] =
         "# Per-user shell setup for NEWOS.\n"
