@@ -55,7 +55,7 @@
 #define SYS_FORK     57
 #define SYS_EXECVE   59
 #define SYS_EXIT     60
-#define SYS_WAITPID  61   /* Linux wait4: rdi=pid, rsi=int *status */
+#define SYS_WAITPID  61   /* Linux wait4: rdi=pid (-1=any child), rsi=int *status, rdx=options (WNOHANG) */
 #define SYS_KILL     62
 #define SYS_UNAME    63
 #define SYS_FCNTL    72
@@ -80,8 +80,16 @@
 #define SYS_TIMES    100
 #define SYS_GETUID   102
 #define SYS_GETGID   104
+#define SYS_SETUID   105
+#define SYS_SETGID   106
 #define SYS_GETEUID  107
 #define SYS_GETEGID  108
+#define SYS_GETGROUPS 115
+#define SYS_SETGROUPS 116
+#define SYS_SETRESUID 117
+#define SYS_GETRESUID 118
+#define SYS_SETRESGID 119
+#define SYS_GETRESGID 120
 #define SYS_GETPPID  110
 #define SYS_GETPGRP  111
 #define SYS_SETSID   112
